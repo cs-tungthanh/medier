@@ -1,5 +1,5 @@
 [project]
-name = "mediadownloader"
+name = "medier"
 version = "0.1.0"
 description = "Personal Telegram bot that downloads media from Instagram and TikTok links"
 authors = [
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mediadownloader = "mediadownloader:main"
+medier = "medier:main"
 
 [build-system]
 requires = ["uv_build>=0.13.17,<0.14.0"]

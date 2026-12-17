@@ -488,7 +488,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mediadownloader"
+name = "medier"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
