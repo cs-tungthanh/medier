@@ -10,7 +10,7 @@ from aiogram.types import Message
 from medier.config import Settings
 from medier.links import Platform, links_in
 from medier.tiktok import download_tiktok
-from medier.video import VideoError, download_and_send_video
+from medier.video import VideoError, VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,8 @@ def build_router(settings: Settings) -> Router:
             if link.platform == Platform.TIKTOK:
                 try:
                     await download_and_send_video(message, link.url, download_tiktok)
+                except VideoTooLarge:
+                    await message.reply("This TikTok video exceeds Telegram's 50 MB upload limit.")
                 except (VideoError, OSError, TelegramAPIError) as exc:
                     log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
                     await message.reply(

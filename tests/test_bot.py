@@ -12,7 +12,7 @@ from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from medier.bot import build_ignored_router, build_router
 from medier.config import Settings
-from medier.video import VideoError
+from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
 
 OWNER = 111
 STRANGER = 999
@@ -105,6 +105,22 @@ async def test_tiktok_sends_streaming_video_and_cleans_up(send, monkeypatch):
     assert (video.width, video.height, video.duration) == (720, 1280, 12)
     assert video.thumbnail.path.parent == video.video.path.parent
     assert not video.video.path.parent.exists()
+
+
+async def test_oversized_tiktok_gets_limit_message_and_is_cleaned_up(send, monkeypatch):
+    folders = []
+
+    def prepare_video(_download, _url, folder):
+        folders.append(folder)
+        with (folder / "video.mp4").open("wb") as video:
+            video.truncate(TELEGRAM_VIDEO_LIMIT + 1)
+        return {"width": 720, "height": 1280, "duration": 12}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare_video)
+
+    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == ["This TikTok video exceeds Telegram's 50 MB upload limit."]
+    assert len(folders) == 1
+    assert not folders[0].exists()
 
 
 async def test_tiktok_failure_cleans_up_and_omits_url_from_log(send, monkeypatch, caplog):

@@ -10,8 +10,13 @@ VIDEO_URL = "https://www.tiktok.com/@example/video/123"
 
 
 @pytest.mark.parametrize("host", ["vm.tiktok.com", "vt.tiktok.com"])
-@pytest.mark.parametrize("has_clean_format", [True, False])
-def test_short_link_selects_clean_video_or_watermarked_fallback(monkeypatch, tmp_path, host, has_clean_format):
+@pytest.mark.parametrize(
+    ("clean_audio", "has_watermarked", "expected_format"),
+    [("aac", True, "play"), (None, True, "download"), ("none", True, "download"), ("none", False, "play")],
+)
+def test_short_link_prefers_video_with_post_audio(
+    monkeypatch, tmp_path, host, clean_audio, has_watermarked, expected_format
+):
     def redirect(_self, request, *_args, **_kwargs):
         assert request.url == f"https://{host}/ZMabc/"
         return SimpleNamespace(url=VIDEO_URL)
@@ -20,22 +25,32 @@ def test_short_link_selects_clean_video_or_watermarked_fallback(monkeypatch, tmp
         assert url == VIDEO_URL
         formats = [
             {
-                "format_id": "download",
-                "format_note": "Download video, watermarked",
-                "url": "https://example.com/watermarked.mp4",
-                "ext": "mp4",
+                "format_id": "audio",
+                "url": "https://example.com/standalone-track.m4a",
+                "ext": "m4a",
                 "acodec": "aac",
-                "vcodec": "h264",
-                "height": 1080,
+                "vcodec": "none",
             },
         ]
-        if has_clean_format:
+        if has_watermarked:
+            formats.append(
+                {
+                    "format_id": "download",
+                    "format_note": "Download video, watermarked",
+                    "url": "https://example.com/watermarked.mp4",
+                    "ext": "mp4",
+                    "acodec": "aac",
+                    "vcodec": "h264",
+                    "height": 1080,
+                }
+            )
+        if clean_audio is not None:
             formats.append(
                 {
                     "format_id": "play",
                     "url": "https://example.com/clean.mp4",
                     "ext": "mp4",
-                    "acodec": "aac",
+                    "acodec": clean_audio,
                     "vcodec": "h264",
                     "height": 720,
                 }
@@ -43,7 +58,7 @@ def test_short_link_selects_clean_video_or_watermarked_fallback(monkeypatch, tmp
         return {"id": "123", "title": "sample", "formats": formats}
 
     def save(downloader, info):
-        assert info["format_id"] == ("play" if has_clean_format else "download")
+        assert info["format_id"] == expected_format
         output = tmp_path / "source.mp4"
         assert downloader.prepare_filename(info) == str(output)
         output.write_bytes(b"video")

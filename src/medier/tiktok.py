@@ -9,9 +9,9 @@ from yt_dlp.utils import DownloadError
 
 from medier.video import VideoError
 
-# yt-dlp marks its watermarked variants in format_note. Include unlabelled formats
-# and fall back to the watermarked copy when TikTok offers nothing else.
-FORMAT = "b[ext=mp4][format_note!*=?watermarked]/bv*[ext=mp4][format_note!*=?watermarked]/b[ext=mp4]/bv*[ext=mp4]"
+# Prefer a clean copy with the post's own audio. TikTok's standalone music
+# track can differ from the post's audio, so try combined formats before silent ones.
+FORMAT = "b[ext=mp4][format_note!*=?watermarked]/b[ext=mp4]/bv*[ext=mp4][format_note!*=?watermarked]/bv*[ext=mp4]"
 # Extractor messages may contain signed URLs and user-supplied query parameters.
 quiet_logger = logging.Logger(__name__, level=logging.CRITICAL + 1)
 

@@ -11,9 +11,15 @@ from tempfile import TemporaryDirectory
 
 from aiogram.types import FSInputFile, Message
 
+TELEGRAM_VIDEO_LIMIT = 50 * 1024 * 1024
+
 
 class VideoError(Exception):
     """A media job could not produce a playable video."""
+
+
+class VideoTooLarge(VideoError):
+    """The prepared video exceeds the hosted Telegram upload limit."""
 
 
 def _prepare_video(download: Callable[[str, Path], Path], url: str, folder: Path) -> dict[str, int]:
@@ -103,9 +109,13 @@ async def download_and_send_video(message: Message, url: str, download: Callable
                 await worker
             raise
 
+        video = folder / "video.mp4"
+        if video.stat().st_size > TELEGRAM_VIDEO_LIMIT:
+            raise VideoTooLarge
+
         thumbnail = folder / "thumbnail.jpg"
         await message.reply_video(
-            FSInputFile(folder / "video.mp4"),
+            FSInputFile(video),
             thumbnail=FSInputFile(thumbnail) if thumbnail.is_file() and thumbnail.stat().st_size < 200_000 else None,
             supports_streaming=True,
             **metadata,
