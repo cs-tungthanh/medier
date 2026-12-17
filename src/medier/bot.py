@@ -3,12 +3,14 @@ import logging
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import Message
 
 from medier.config import Settings
-from medier.links import links_in
+from medier.links import Platform, links_in
+from medier.tiktok import download_tiktok
+from medier.video import VideoError, VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
@@ -36,8 +38,18 @@ def build_router(settings: Settings) -> Router:
         for link in supported:
             # Not the URL: query strings and hidden links can carry tokens or identifiers.
             log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
-            # Downloading arrives in #2 (TikTok) and #3 (Instagram).
-            await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
+            if link.platform == Platform.TIKTOK:
+                try:
+                    await download_and_send_video(message, link.url, download_tiktok)
+                except VideoTooLarge:
+                    await message.reply("This TikTok video exceeds Telegram's 50 MB upload limit.")
+                except (VideoError, OSError, TelegramAPIError) as exc:
+                    log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
+                    await message.reply(
+                        "I couldn't send that TikTok video. Check that it's a public video and try again."
+                    )
+            else:
+                await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
     return router
 
