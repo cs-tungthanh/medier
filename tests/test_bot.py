@@ -3,32 +3,37 @@
 import logging
 from datetime import datetime
 from itertools import count
+from pathlib import Path
 
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import SendMessage
+from aiogram.methods import DeleteMessage, TelegramMethod
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from medier.bot import build_ignored_router, build_router
 from medier.config import Settings
+from medier.download import DownloadFailed, Kind, MediaFile, Post
 
 OWNER = 111
 STRANGER = 999
-NOT_YET = "Got your tiktok link. Downloading isn't built yet, coming soon."
+NOT_YET = "Got your tiktok link. Downloading it isn't built yet, coming soon."
 TIKTOK = "https://vm.tiktok.com/ZMabc/"
+INSTAGRAM = "https://www.instagram.com/reel/Cxyz/"
 
 
 class RecordingSession(BaseSession):
     def __init__(self):
         super().__init__()
-        self.sent: list[SendMessage] = []
+        self.sent: list[TelegramMethod] = []
 
     async def make_request(self, bot, method, timeout=None):
         self.sent.append(method)
-        return Message(
-            message_id=2, date=datetime.now(), chat=Chat(id=method.chat_id, type="private"), text=method.text
-        )
+        if isinstance(method, DeleteMessage):
+            return True
+        text = getattr(method, "text", None) or getattr(method, "caption", None)
+        reply = Message(message_id=2, date=datetime.now(), chat=Chat(id=method.chat_id, type="private"), text=text)
+        return reply.as_(bot)  # real responses are bound to the bot, so reply.edit_text() works
 
     async def stream_content(self, *args, **kwargs):
         yield b""
@@ -41,13 +46,13 @@ class RecordingSession(BaseSession):
 def make_bot(monkeypatch):
     """make_bot(allowed) -> send(user_id, text, entities=None, chat_type="private") returning this update's replies."""
 
-    def factory(allowed: str = str(OWNER)):
+    def factory(allowed: str = str(OWNER), fetcher=None):
         monkeypatch.setenv("BOT_TOKEN", "123:abc")
         monkeypatch.setenv("ALLOWED_USER_IDS", allowed)
         session = RecordingSession()
         bot = Bot("123:abc", session=session)
         dp = Dispatcher()
-        dp.include_router(build_router(Settings(_env_file=None)))
+        dp.include_router(build_router(Settings(_env_file=None), fetcher=fetcher or _never_fetch))
         dp.include_router(build_ignored_router())
         update_ids = count(1)
 
@@ -63,11 +68,17 @@ def make_bot(monkeypatch):
                 entities=entities,
             )
             await dp.feed_update(bot, Update(update_id=next(update_ids), message=msg))
-            return [m.text for m in session.sent]
+            return [getattr(m, "text", None) or getattr(m, "caption", None) for m in session.sent]
+
+        send.session = session
 
         return send
 
     return factory
+
+
+async def _never_fetch(url, workdir):
+    raise AssertionError("unexpected download")
 
 
 @pytest.fixture
@@ -133,3 +144,64 @@ async def test_request_log_has_no_url(send, caplog):
     await send(OWNER, text, _url(text))
     assert f"request platform=instagram user={OWNER}" in caplog.text
     assert "SECRET123" not in caplog.text
+
+
+def _calls(session):
+    """(method name, text or caption) for each call the bot made."""
+    return [(type(m).__name__, getattr(m, "text", None) or getattr(m, "caption", None)) for m in session.sent]
+
+
+async def test_instagram_video_is_downloaded_and_sent(make_bot, tmp_path):
+    seen = {}
+
+    async def fetcher(url, workdir):
+        seen["url"], seen["workdir"] = url, workdir
+        assert workdir.is_dir()
+        video = workdir / "reel.mp4"
+        video.write_bytes(b"mp4")
+        return Post([MediaFile(video, Kind.VIDEO, 720, 1280, 15)], uploader="someone")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert _calls(send.session) == [
+        ("SendMessage", "⏳ Downloading…"),
+        ("SendVideo", "@someone"),
+        ("DeleteMessage", None),
+    ]
+    video = send.session.sent[1]
+    assert (video.width, video.height, video.duration, video.supports_streaming) == (720, 1280, 15, True)
+    assert seen["url"] == INSTAGRAM
+    assert not Path(seen["workdir"]).exists(), "working folder must be removed"
+
+
+async def test_instagram_photo_is_sent_as_photo(make_bot):
+    async def fetcher(url, workdir):
+        photo = workdir / "p.jpg"
+        photo.write_bytes(b"jpg")
+        return Post([MediaFile(photo, Kind.PHOTO)])
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert [name for name, _ in _calls(send.session)] == ["SendMessage", "SendPhoto", "DeleteMessage"]
+
+
+async def test_download_failure_is_shown_to_user(make_bot):
+    async def fetcher(url, workdir):
+        raise DownloadFailed("That post needs a login (private or age-restricted).")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert _calls(send.session) == [
+        ("SendMessage", "⏳ Downloading…"),
+        ("EditMessageText", "❌ That post needs a login (private or age-restricted)."),
+    ]
+
+
+async def test_unexpected_error_does_not_leak_details(make_bot, caplog):
+    async def fetcher(url, workdir):
+        raise RuntimeError("internal detail")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert _calls(send.session)[-1] == ("EditMessageText", "❌ Something went wrong. Check the bot's log.")
+    assert "internal detail" in caplog.text

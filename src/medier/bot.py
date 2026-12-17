@@ -1,25 +1,74 @@
+import asyncio
 import logging
+import tempfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.filters import CommandStart
-from aiogram.types import Message
+from aiogram.types import FSInputFile, Message
 
+from medier import download
 from medier.config import Settings
-from medier.links import links_in
+from medier.download import DownloadFailed, Kind, Post
+from medier.links import Link, Platform, links_in
 
 log = logging.getLogger(__name__)
 
 HELP = "Send me an Instagram or TikTok link and I'll send the photos and videos back."
+DOWNLOADABLE = {Platform.INSTAGRAM}  # TikTok arrives in #2
+MAX_PARALLEL_DOWNLOADS = 2
+
+Fetcher = Callable[[str, Path], Awaitable[Post]]
 
 
-def build_router(settings: Settings) -> Router:
+async def send_post(message: Message, post: Post) -> None:
+    caption = f"@{post.uploader}" if post.uploader else None
+    for media in post.files:
+        file = FSInputFile(media.path)
+        if media.kind is Kind.VIDEO:
+            await message.reply_video(
+                file,
+                width=media.width,
+                height=media.height,
+                duration=media.duration,
+                supports_streaming=True,
+                caption=caption,
+            )
+        else:
+            await message.reply_photo(file, caption=caption)
+
+
+def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Router:
     router = Router(name="medier")
     # Single-owner bot: private chats with an allowed user only. Everything else falls through to the
     # "ignored" router, which logs the sender and replies nothing.
     router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user.id.in_(settings.allowed_user_ids))
+
+    slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
+
+    async def handle(message: Message, link: Link) -> None:
+        if link.platform not in DOWNLOADABLE:
+            await message.reply(f"Got your {link.platform} link. Downloading it isn't built yet, coming soon.")
+            return
+        status = await message.reply("⏳ Downloading…")
+        try:
+            async with slots:
+                with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
+                    post = await fetcher(link.url, Path(workdir))
+                    await send_post(message, post)
+        except DownloadFailed as exc:
+            log.info("download failed platform=%s: %s", link.platform, exc)
+            await status.edit_text(f"❌ {exc}")
+            return
+        except Exception:
+            log.exception("unexpected error platform=%s", link.platform)
+            await status.edit_text("❌ Something went wrong. Check the bot's log.")
+            return
+        await status.delete()
 
     @router.message(CommandStart())
     async def start(message: Message) -> None:
@@ -36,8 +85,7 @@ def build_router(settings: Settings) -> Router:
         for link in supported:
             # Not the URL: query strings and hidden links can carry tokens or identifiers.
             log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
-            # Downloading arrives in #2 (TikTok) and #3 (Instagram).
-            await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
+            await handle(message, link)
 
     return router
 
