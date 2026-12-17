@@ -2,6 +2,7 @@ import logging
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import Message
@@ -16,8 +17,9 @@ HELP = "Send me an Instagram or TikTok link and I'll send the photos and videos 
 
 def build_router(settings: Settings) -> Router:
     router = Router(name="medier")
-    # Only the owner(s) may use the bot; everything else is dropped silently.
-    router.message.filter(F.from_user.id.in_(settings.allowed_user_ids))
+    # Single-owner bot: private chats with an allowed user only. Everything else falls through to the
+    # "ignored" router, which logs the sender and replies nothing.
+    router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user.id.in_(settings.allowed_user_ids))
 
     @router.message(CommandStart())
     async def start(message: Message) -> None:
@@ -32,7 +34,8 @@ def build_router(settings: Settings) -> Router:
             await message.reply(reply)
             return
         for link in supported:
-            log.info("request platform=%s url=%s", link.platform, link.url)
+            # Not the URL: query strings and hidden links can carry tokens or identifiers.
+            log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
             # Downloading arrives in #2 (TikTok) and #3 (Instagram).
             await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
@@ -47,9 +50,10 @@ def build_ignored_router() -> Router:
     async def ignored(message: Message) -> None:
         user = message.from_user
         log.info(
-            "ignored message from user id=%s (@%s); add it to ALLOWED_USER_IDS to allow",
+            "ignored message from user id=%s (@%s) in %s chat; only private chats with ALLOWED_USER_IDS are answered",
             user and user.id,
             user and user.username,
+            message.chat.type,
         )
 
     return router

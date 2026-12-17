@@ -1,6 +1,8 @@
-"""Drive the router with fake updates and record what the bot would send."""
+"""Drive the routers with fake updates and record what the bot would send."""
 
+import logging
 from datetime import datetime
+from itertools import count
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -13,6 +15,8 @@ from medier.config import Settings
 
 OWNER = 111
 STRANGER = 999
+NOT_YET = "Got your tiktok link. Downloading isn't built yet, coming soon."
+TIKTOK = "https://vm.tiktok.com/ZMabc/"
 
 
 class RecordingSession(BaseSession):
@@ -34,53 +38,98 @@ class RecordingSession(BaseSession):
 
 
 @pytest.fixture
-def harness(monkeypatch):
-    monkeypatch.setenv("BOT_TOKEN", "123:abc")
-    monkeypatch.setenv("ALLOWED_USER_IDS", str(OWNER))
-    session = RecordingSession()
-    bot = Bot("123:abc", session=session)
-    dp = Dispatcher()
-    dp.include_router(build_router(Settings(_env_file=None)))
-    dp.include_router(build_ignored_router())
+def make_bot(monkeypatch):
+    """make_bot(allowed) -> send(user_id, text, entities=None, chat_type="private") returning this update's replies."""
 
-    async def send(user_id, text, entities=None):
-        msg = Message(
-            message_id=1,
-            date=datetime.now(),
-            chat=Chat(id=user_id, type="private"),
-            from_user=User(id=user_id, is_bot=False, first_name="x"),
-            text=text,
-            entities=entities,
-        )
-        await dp.feed_update(bot, Update(update_id=1, message=msg))
-        return [m.text for m in session.sent]
+    def factory(allowed: str = str(OWNER)):
+        monkeypatch.setenv("BOT_TOKEN", "123:abc")
+        monkeypatch.setenv("ALLOWED_USER_IDS", allowed)
+        session = RecordingSession()
+        bot = Bot("123:abc", session=session)
+        dp = Dispatcher()
+        dp.include_router(build_router(Settings(_env_file=None)))
+        dp.include_router(build_ignored_router())
+        update_ids = count(1)
 
-    return send
+        async def send(user_id, text, entities=None, chat_type="private"):
+            session.sent.clear()  # only report replies to this update
+            chat_id = user_id if chat_type == "private" else -100
+            msg = Message(
+                message_id=1,
+                date=datetime.now(),
+                chat=Chat(id=chat_id, type=chat_type),
+                from_user=User(id=user_id, is_bot=False, first_name="x"),
+                text=text,
+                entities=entities,
+            )
+            await dp.feed_update(bot, Update(update_id=next(update_ids), message=msg))
+            return [m.text for m in session.sent]
+
+        return send
+
+    return factory
+
+
+@pytest.fixture
+def send(make_bot):
+    return make_bot()
 
 
 def _url(text):
-    return [MessageEntity(type="url", offset=text.index("http"), length=len(text) - text.index("http"))]
+    start = text.index("http")
+    return [MessageEntity(type="url", offset=start, length=len(text) - start)]
 
 
-async def test_stranger_is_ignored_and_logged(harness, caplog):
-    caplog.set_level("INFO")
-    assert await harness(STRANGER, "/start") == []
+async def test_start(send):
+    assert "Instagram or TikTok" in (await send(OWNER, "/start"))[0]
+
+
+async def test_supported_link(send):
+    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == [NOT_YET]
+
+
+async def test_unsupported_link(send):
+    text = "https://youtube.com/watch?v=1"
+    assert await send(OWNER, text, _url(text)) == ["That link isn't supported yet."]
+
+
+async def test_plain_text_gets_help(send):
+    assert "Instagram or TikTok" in (await send(OWNER, "hi"))[0]
+
+
+async def test_replies_are_per_update(send):
+    assert len(await send(OWNER, "/start")) == 1
+    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == [NOT_YET]
+
+
+async def test_stranger_is_ignored_and_logged(send, caplog):
+    caplog.set_level(logging.INFO)
+    assert await send(STRANGER, "/start") == []
     assert f"ignored message from user id={STRANGER}" in caplog.text
 
 
-async def test_start(harness):
-    assert "Instagram or TikTok" in (await harness(OWNER, "/start"))[0]
+async def test_stranger_with_supported_link_is_ignored(send, caplog):
+    caplog.set_level(logging.INFO)
+    assert await send(STRANGER, TIKTOK, _url(TIKTOK)) == []
+    assert "request platform" not in caplog.text
 
 
-async def test_supported_link(harness):
-    text = "https://vm.tiktok.com/ZMabc/"
-    assert await harness(OWNER, text, _url(text)) == ["Got your tiktok link. Downloading isn't built yet, coming soon."]
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_owner_in_group_is_ignored(send, chat_type, caplog):
+    caplog.set_level(logging.INFO)
+    assert await send(OWNER, TIKTOK, _url(TIKTOK), chat_type=chat_type) == []
+    assert f"in {chat_type} chat" in caplog.text
 
 
-async def test_unsupported_link(harness):
-    text = "https://youtube.com/watch?v=1"
-    assert await harness(OWNER, text, _url(text)) == ["That link isn't supported yet."]
+async def test_empty_allowlist_answers_nobody(make_bot):
+    send = make_bot(allowed="")
+    assert await send(OWNER, "/start") == []
+    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == []
 
 
-async def test_plain_text_gets_help(harness):
-    assert "Instagram or TikTok" in (await harness(OWNER, "hi"))[0]
+async def test_request_log_has_no_url(send, caplog):
+    caplog.set_level(logging.INFO)
+    text = "https://www.instagram.com/p/Cxyz/?token=SECRET123"
+    await send(OWNER, text, _url(text))
+    assert f"request platform=instagram user={OWNER}" in caplog.text
+    assert "SECRET123" not in caplog.text

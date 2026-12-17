@@ -21,17 +21,42 @@ _HOSTS = {
 }
 
 
+_SCHEMES = {"http", "https"}
+
+
 @dataclass(frozen=True)
 class Link:
-    url: str
+    url: str  # normalized http(s) URL when supported, otherwise the text as sent
     platform: Platform | None  # None: not a supported site
 
 
-def platform_of(url: str) -> Platform | None:
+def normalize(url: str) -> str | None:
+    """Return an absolute http(s) URL, or None if the text is not a usable web URL."""
+    url = url.strip()
     if "://" not in url:
         url = "https://" + url
-    host = (urlsplit(url).hostname or "").lower().removeprefix("www.").removeprefix("m.")
-    return _HOSTS.get(host)
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError for an out-of-range port
+    except ValueError:  # e.g. "http://[abc" or a bad port
+        return None
+    if parts.scheme.lower() not in _SCHEMES or not host:
+        return None
+    return parts._replace(scheme=parts.scheme.lower()).geturl()
+
+
+def classify(url: str) -> Link:
+    normalized = normalize(url)
+    if normalized is None:
+        return Link(url, None)
+    host = (urlsplit(normalized).hostname or "").removeprefix("www.").removeprefix("m.")
+    platform = _HOSTS.get(host)
+    return Link(normalized if platform else url, platform)
+
+
+def platform_of(url: str) -> Platform | None:
+    return classify(url).platform
 
 
 def urls_in(message: Message) -> list[str]:
@@ -48,4 +73,4 @@ def urls_in(message: Message) -> list[str]:
 
 
 def links_in(message: Message) -> list[Link]:
-    return [Link(url, platform_of(url)) for url in urls_in(message)]
+    return [classify(url) for url in urls_in(message)]
