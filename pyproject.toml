@@ -1,0 +1,27 @@
+[project]
+name = "mediadownloader"
+version = "0.1.0"
+description = "Personal Telegram bot that downloads media from Instagram and TikTok links"
+authors = [
+    { name = "tungthanh", email = "cs.tungthanh@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiogram>=3.34.0",
+    "gallery-dl>=1.32.22",
+    "pydantic-settings>=2.16.4",
+    "yt-dlp>=2026.12.12",
+]
+
+[project.scripts]
+mediadownloader = "mediadownloader:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]

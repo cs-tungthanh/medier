@@ -1,0 +1,10 @@
+title = "mediadownloader gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated files only"
+paths = [
+  '''uv\.lock''',
+]
