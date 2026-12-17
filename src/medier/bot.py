@@ -13,7 +13,7 @@ from aiogram.types import FSInputFile, Message
 
 from medier import download
 from medier.config import Settings
-from medier.download import DownloadFailed, Kind, Post
+from medier.download import DownloadFailed, Kind, Post, redact
 from medier.links import Link, Platform, links_in
 
 log = logging.getLogger(__name__)
@@ -38,8 +38,10 @@ async def send_post(message: Message, post: Post) -> None:
                 supports_streaming=True,
                 caption=caption,
             )
-        else:
+        elif media.kind is Kind.PHOTO:
             await message.reply_photo(file, caption=caption)
+        else:
+            await message.reply_document(file, caption=caption)
 
 
 def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Router:
@@ -64,8 +66,10 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
             log.info("download failed platform=%s: %s", link.platform, exc)
             await status.edit_text(f"❌ {exc}")
             return
-        except Exception:
-            log.exception("unexpected error platform=%s", link.platform)
+        except Exception as exc:
+            # Exception text and tracebacks can include URLs; keep the INFO+ log free of them.
+            log.error("unexpected error platform=%s: %s: %s", link.platform, type(exc).__name__, redact(str(exc)))
+            log.debug("traceback", exc_info=True)
             await status.edit_text("❌ Something went wrong. Check the bot's log.")
             return
         await status.delete()

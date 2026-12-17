@@ -1,7 +1,27 @@
+import asyncio
+import io
+import logging
+import threading
+from pathlib import Path
+
 import pytest
+from yt_dlp.networking.exceptions import HTTPError, TransportError
+from yt_dlp.utils import DownloadError
 
 from medier import download
-from medier.download import Kind, TooLarge, _downloaded_video, _explain, _first_entry, best_photo_url
+from medier.download import (
+    DownloadFailed,
+    Kind,
+    TooLarge,
+    _downloaded_video,
+    _explain,
+    _fetch,
+    _first_entry,
+    best_photo_url,
+    fetch,
+    photo_kind,
+    redact,
+)
 
 
 def test_best_photo_url_takes_last_thumbnail():
@@ -66,3 +86,180 @@ def test_downloaded_video_too_large(tmp_path, monkeypatch):
 )
 def test_explain(error, expected):
     assert expected in _explain(error)
+
+
+# --- _fetch orchestration with a fake YoutubeDL ---------------------------------------------------
+
+
+VIDEO_POST = {"id": "reel1", "channel": "someone", "formats": [{"format_id": "0"}], "duration": 9.6}
+PHOTO_POST = {
+    "id": "photo1",
+    "channel": "someone",
+    "thumbnails": [{"url": "small"}, {"url": "https://cdn/original.jpg"}],
+}
+
+
+class FakeResponse(io.BytesIO):
+    pass
+
+
+def fake_ydl(monkeypatch, *, info, process=None, photo=b"jpeg-bytes", extract_error=None, photo_error=None):
+    """Replace yt_dlp.YoutubeDL; returns a dict that records what was called."""
+    calls = {"process": 0, "urlopen": []}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            self.workdir = Path(opts["outtmpl"]).parent
+            calls["opts"] = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download, process):
+            assert (download, process) == (False, False), "must read the post once, unprocessed"
+            if extract_error:
+                raise extract_error
+            return info
+
+        def process_ie_result(self, entry, download):
+            calls["process"] += 1
+            if process:
+                return process(self.workdir, entry)
+            return entry
+
+        def urlopen(self, url):
+            calls["urlopen"].append(url)
+            if photo_error:
+                raise photo_error
+            return FakeResponse(photo)
+
+    monkeypatch.setattr(download.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(download, "probe", lambda path: (720, 1280, 10))
+    return calls
+
+
+def _write_video(workdir, entry):
+    path = workdir / "reel1.mp4"
+    path.write_bytes(b"mp4")
+    return {**entry, "requested_downloads": [{"filepath": str(path)}]}
+
+
+def test_fetch_video(monkeypatch, tmp_path):
+    calls = fake_ydl(monkeypatch, info=VIDEO_POST, process=_write_video)
+    post = _fetch("https://www.instagram.com/reel/reel1/", tmp_path)
+    assert calls["process"] == 1 and calls["urlopen"] == []
+    [media] = post.files
+    assert (media.kind, media.path.name, media.duration, post.uploader) == (Kind.VIDEO, "reel1.mp4", 10, "someone")
+
+
+def test_fetch_video_skipped_for_size(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=VIDEO_POST, process=lambda workdir, entry: {**entry, "requested_downloads": []})
+    with pytest.raises(TooLarge):
+        _fetch("https://www.instagram.com/reel/reel1/", tmp_path)
+
+
+def test_fetch_photo(monkeypatch, tmp_path):
+    calls = fake_ydl(monkeypatch, info=PHOTO_POST)
+    post = _fetch("https://www.instagram.com/p/photo1/", tmp_path)
+    assert calls["process"] == 0, "photo posts must not go through yt-dlp's download step"
+    assert calls["urlopen"] == ["https://cdn/original.jpg"]
+    [media] = post.files
+    assert (media.kind, media.path.read_bytes(), media.width, media.height) == (Kind.PHOTO, b"jpeg-bytes", 720, 1280)
+
+
+def test_fetch_carousel_takes_first_item(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info={"_type": "playlist", "channel": "someone", "entries": [PHOTO_POST, VIDEO_POST]})
+    assert _fetch("https://www.instagram.com/p/c/", tmp_path).files[0].kind is Kind.PHOTO
+
+
+def test_fetch_large_photo_becomes_document(monkeypatch, tmp_path):
+    monkeypatch.setattr(download, "MAX_PHOTO_BYTES", 5)
+    fake_ydl(monkeypatch, info=PHOTO_POST, photo=b"x" * 6)
+    assert _fetch("https://www.instagram.com/p/photo1/", tmp_path).files[0].kind is Kind.DOCUMENT
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (HTTPError(type("R", (), {"status": 404, "reason": "Not Found", "headers": {}, "url": "u"})()), "no longer"),
+        (HTTPError(type("R", (), {"status": 500, "reason": "Server", "headers": {}, "url": "u"})()), "Try again"),
+        (TransportError("timed out"), "Try again"),
+        (TimeoutError("timed out"), "Try again"),
+    ],
+)
+def test_fetch_photo_network_errors_become_download_failed(monkeypatch, tmp_path, error, message):
+    fake_ydl(monkeypatch, info=PHOTO_POST, photo_error=error)
+    with pytest.raises(DownloadFailed, match=message):
+        _fetch("https://www.instagram.com/p/photo1/", tmp_path)
+
+
+def test_fetch_ytdlp_error_is_explained(monkeypatch, tmp_path):
+    fake_ydl(
+        monkeypatch,
+        info=None,
+        extract_error=DownloadError("ERROR: This content is only available for registered users"),
+    )
+    with pytest.raises(DownloadFailed, match="needs a login"):
+        _fetch("https://www.instagram.com/p/private/", tmp_path)
+
+
+def test_fetch_post_without_media(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info={"id": "x"})
+    with pytest.raises(DownloadFailed, match="Couldn't find"):
+        _fetch("https://www.instagram.com/p/x/", tmp_path)
+
+
+# --- limits, cancellation, redaction --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("size", "width", "height", "kind"),
+    [
+        (1_000_000, 1080, 1350, Kind.PHOTO),
+        (11 * 1024 * 1024, 1080, 1350, Kind.DOCUMENT),
+        (1_000_000, 6000, 5000, Kind.DOCUMENT),  # width + height > 10000
+        (1_000_000, 100, 2100, Kind.DOCUMENT),  # ratio 21 > 20
+        (1_000_000, None, None, Kind.PHOTO),  # unknown size: try as photo
+    ],
+)
+def test_photo_kind(size, width, height, kind):
+    assert photo_kind(size, width, height) is kind
+
+
+async def test_cancelled_fetch_waits_for_worker(monkeypatch, tmp_path):
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_fetch(url, workdir):
+        started.set()
+        release.wait(5)
+        finished.set()
+
+    monkeypatch.setattr(download, "_fetch", slow_fetch)
+    task = asyncio.create_task(fetch("u", tmp_path))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done(), "fetch must not return while the worker thread is still running"
+    task.cancel()  # a second cancellation must not abandon the worker either
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()
+
+
+def test_redact():
+    text = "ERROR: Unable to download https://scontent.cdninstagram.com/v/x.jpg?token=SECRET&oh=1 (HTTP 403)"
+    assert redact(text) == "ERROR: Unable to download <url> (HTTP 403)"
+
+
+def test_ytdlp_logger_redacts_urls(caplog):
+    caplog.set_level(logging.DEBUG, logger="medier.download")
+    logger = download._YtDlpLogger()
+    logger.warning("fetching https://www.instagram.com/p/x/?igsh=SECRET")
+    logger.error("ERROR: failed https://cdn/x?token=SECRET")
+    assert "SECRET" not in caplog.text and caplog.text.count("<url>") == 2

@@ -198,10 +198,25 @@ async def test_download_failure_is_shown_to_user(make_bot):
 
 
 async def test_unexpected_error_does_not_leak_details(make_bot, caplog):
+    caplog.set_level(logging.INFO)
+
     async def fetcher(url, workdir):
-        raise RuntimeError("internal detail")
+        raise RuntimeError("internal detail while fetching https://cdn/x.jpg?token=SECRET")
 
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert _calls(send.session)[-1] == ("EditMessageText", "❌ Something went wrong. Check the bot's log.")
-    assert "internal detail" in caplog.text
+    assert "RuntimeError: internal detail while fetching <url>" in caplog.text
+    assert "SECRET" not in caplog.text
+    assert "Traceback" not in caplog.text, "tracebacks only at DEBUG"
+
+
+async def test_oversized_photo_is_sent_as_document(make_bot):
+    async def fetcher(url, workdir):
+        photo = workdir / "big.jpg"
+        photo.write_bytes(b"jpg")
+        return Post([MediaFile(photo, Kind.DOCUMENT, 8000, 6000)])
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert [name for name, _ in _calls(send.session)] == ["SendMessage", "SendDocument", "DeleteMessage"]

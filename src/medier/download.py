@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -11,12 +12,17 @@ from pathlib import Path
 from typing import Any
 
 import yt_dlp
+from yt_dlp.networking.exceptions import HTTPError, RequestError
 from yt_dlp.utils import DownloadError
 
 log = logging.getLogger(__name__)
 
 # Telegram's cloud Bot API rejects uploads above 50 MB (#7 handles bigger files).
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# sendPhoto is stricter: 10 MB, width + height <= 10000, aspect ratio <= 20. Larger photos go as documents.
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_SIDES = 10_000
+MAX_PHOTO_RATIO = 20
 
 # Prefer a single MP4 file Telegram can stream; otherwise merge the best MP4 video and M4A audio.
 VIDEO_FORMAT = "b[ext=mp4][vcodec!=none][acodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
@@ -25,6 +31,7 @@ VIDEO_FORMAT = "b[ext=mp4][vcodec!=none][acodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/
 class Kind(StrEnum):
     VIDEO = "video"
     PHOTO = "photo"
+    DOCUMENT = "document"  # sent as a file: a photo beyond sendPhoto's limits
 
 
 @dataclass(frozen=True)
@@ -43,17 +50,26 @@ class Post:
     caption: str | None = None
 
 
+_URL = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
+
+
+def redact(text: str) -> str:
+    """Replace URLs in text: query strings can carry tokens or identifiers that must not reach the log."""
+    return _URL.sub("<url>", text)
+
+
 class _YtDlpLogger:
-    """yt-dlp warns about expected things (e.g. "no video" on photo posts); keep those at DEBUG."""
+    """Route yt-dlp's messages to our log without URLs. Its warnings are often expected
+    (e.g. "no video" on photo posts), so they stay at DEBUG."""
 
     def debug(self, msg: str) -> None:
-        log.debug("yt-dlp: %s", msg)
+        log.debug("yt-dlp: %s", redact(msg))
 
     info = debug
     warning = debug
 
     def error(self, msg: str) -> None:
-        log.info("yt-dlp: %s", msg)  # surfaced to the user as DownloadFailed
+        log.info("yt-dlp: %s", redact(msg))  # surfaced to the user as DownloadFailed
 
 
 class DownloadFailed(Exception):
@@ -75,6 +91,7 @@ def _ydl_options(workdir: Path) -> dict[str, Any]:
         "no_warnings": True,
         "noprogress": True,
         "max_filesize": MAX_UPLOAD_BYTES,
+        "socket_timeout": 30,
         "logger": _YtDlpLogger(),
     }
 
@@ -144,17 +161,40 @@ def _downloaded_video(entry: dict[str, Any]) -> MediaFile | None:
     )
 
 
+def photo_kind(size: int, width: int | None, height: int | None) -> Kind:
+    """PHOTO if sendPhoto accepts it, otherwise DOCUMENT (sent as a file, up to 50 MB)."""
+    if size > MAX_PHOTO_BYTES:
+        return Kind.DOCUMENT
+    if (
+        width
+        and height
+        and (width + height > MAX_PHOTO_SIDES or max(width, height) / min(width, height) > MAX_PHOTO_RATIO)
+    ):
+        return Kind.DOCUMENT
+    return Kind.PHOTO
+
+
 def _download_photo(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], workdir: Path) -> MediaFile | None:
     url = best_photo_url(entry)
     if not url:
         return None
-    path = workdir / f"{entry.get('id') or 'photo'}.jpg"
-    with ydl.urlopen(url) as response:
-        data = response.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        with ydl.urlopen(url) as response:
+            data = response.read(MAX_UPLOAD_BYTES + 1)
+    except HTTPError as exc:
+        log.info("photo download failed: HTTP %s", exc.status)
+        if exc.status in (403, 404, 410):
+            raise DownloadFailed("That photo is no longer available.") from exc
+        raise DownloadFailed("Couldn't download the photo. Try again later.") from exc
+    except (RequestError, OSError) as exc:  # timeouts, connection and TLS errors
+        log.info("photo download failed: %s", type(exc).__name__)
+        raise DownloadFailed("Couldn't download the photo. Try again later.") from exc
     if len(data) > MAX_UPLOAD_BYTES:
         raise TooLarge("The photo is larger than 50 MB.")
+    path = workdir / f"{entry.get('id') or 'photo'}.jpg"
     path.write_bytes(data)
-    return MediaFile(path=path, kind=Kind.PHOTO)
+    width, height, _ = probe(path)
+    return MediaFile(path=path, kind=photo_kind(len(data), width, height), width=width, height=height)
 
 
 def _fetch(url: str, workdir: Path) -> Post:
@@ -198,5 +238,20 @@ def _explain(error: str) -> str:
 
 
 async def fetch(url: str, workdir: Path) -> Post:
-    """Download the post's media into workdir. Runs yt-dlp in a worker thread."""
-    return await asyncio.to_thread(_fetch, url, workdir)
+    """Download the post's media into workdir. Runs yt-dlp in a worker thread.
+
+    A thread can't be interrupted, so if this is cancelled it still waits for the worker to finish
+    before re-raising: the caller must not delete workdir or free its download slot while yt-dlp writes.
+    """
+    worker = asyncio.ensure_future(asyncio.to_thread(_fetch, url, workdir))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.wait([worker])
+            except asyncio.CancelledError:
+                continue  # cancelled again: keep waiting, the thread is still writing
+        if not worker.cancelled():
+            worker.exception()  # mark retrieved; the cancellation below is what the caller sees
+        raise
