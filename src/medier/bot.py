@@ -7,7 +7,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import FSInputFile, Message
 
@@ -15,11 +15,12 @@ from medier import download
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, Post, redact
 from medier.links import Link, Platform, links_in
+from medier.tiktok import download_tiktok
+from medier.video import VideoError, VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
 HELP = "Send me an Instagram or TikTok link and I'll send the photos and videos back."
-DOWNLOADABLE = {Platform.INSTAGRAM}  # TikTok arrives in #2
 MAX_PARALLEL_DOWNLOADS = 2
 
 Fetcher = Callable[[str, Path], Awaitable[Post]]
@@ -52,10 +53,7 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
 
     slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
 
-    async def handle(message: Message, link: Link) -> None:
-        if link.platform not in DOWNLOADABLE:
-            await message.reply(f"Got your {link.platform} link. Downloading it isn't built yet, coming soon.")
-            return
+    async def handle_instagram(message: Message, link: Link) -> None:
         status = await message.reply("⏳ Downloading…")
         try:
             async with slots:
@@ -89,7 +87,20 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
         for link in supported:
             # Not the URL: query strings and hidden links can carry tokens or identifiers.
             log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
-            await handle(message, link)
+            if link.platform == Platform.INSTAGRAM:
+                await handle_instagram(message, link)
+            elif link.platform == Platform.TIKTOK:
+                try:
+                    await download_and_send_video(message, link.url, download_tiktok)
+                except VideoTooLarge:
+                    await message.reply("This TikTok video exceeds Telegram's 50 MB upload limit.")
+                except (VideoError, OSError, TelegramAPIError) as exc:
+                    log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
+                    await message.reply(
+                        "I couldn't send that TikTok video. Check that it's a public video and try again."
+                    )
+            else:
+                await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
     return router
 

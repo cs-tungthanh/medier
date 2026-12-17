@@ -8,16 +8,16 @@ from pathlib import Path
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import DeleteMessage, TelegramMethod
+from aiogram.methods import DeleteMessage, SendMessage, SendVideo, TelegramMethod
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from medier.bot import build_ignored_router, build_router
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
+from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
 
 OWNER = 111
 STRANGER = 999
-NOT_YET = "Got your tiktok link. Downloading it isn't built yet, coming soon."
 TIKTOK = "https://vm.tiktok.com/ZMabc/"
 INSTAGRAM = "https://www.instagram.com/reel/Cxyz/"
 
@@ -31,6 +31,11 @@ class RecordingSession(BaseSession):
         self.sent.append(method)
         if isinstance(method, DeleteMessage):
             return True
+        if isinstance(method, SendVideo):
+            # Files must still exist when they are uploaded (cleanup happens afterwards).
+            assert method.video.path.is_file()
+            if method.thumbnail is not None:
+                assert method.thumbnail.path.is_file()
         text = getattr(method, "text", None) or getattr(method, "caption", None)
         reply = Message(message_id=2, date=datetime.now(), chat=Chat(id=method.chat_id, type="private"), text=text)
         return reply.as_(bot)  # real responses are bound to the bot, so reply.edit_text() works
@@ -68,7 +73,8 @@ def make_bot(monkeypatch):
                 entities=entities,
             )
             await dp.feed_update(bot, Update(update_id=next(update_ids), message=msg))
-            return [getattr(m, "text", None) or getattr(m, "caption", None) for m in session.sent]
+            # Text for plain messages, the method object for everything else (videos, photos, edits, ...).
+            return [m.text if isinstance(m, SendMessage) else m for m in session.sent]
 
         send.session = session
 
@@ -95,8 +101,54 @@ async def test_start(send):
     assert "Instagram or TikTok" in (await send(OWNER, "/start"))[0]
 
 
-async def test_supported_link(send):
-    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == [NOT_YET]
+async def test_tiktok_sends_streaming_video_and_cleans_up(send, monkeypatch):
+    def prepare_video(_download, url, folder):
+        assert url == TIKTOK
+        (folder / "video.mp4").write_bytes(b"video")
+        (folder / "thumbnail.jpg").write_bytes(b"jpeg")
+        return {"width": 720, "height": 1280, "duration": 12}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare_video)
+    (video,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+
+    assert isinstance(video, SendVideo)
+    assert video.supports_streaming
+    assert (video.width, video.height, video.duration) == (720, 1280, 12)
+    assert video.thumbnail.path.parent == video.video.path.parent
+    assert not video.video.path.parent.exists()
+
+
+async def test_oversized_tiktok_gets_limit_message_and_is_cleaned_up(send, monkeypatch):
+    folders = []
+
+    def prepare_video(_download, _url, folder):
+        folders.append(folder)
+        with (folder / "video.mp4").open("wb") as video:
+            video.truncate(TELEGRAM_VIDEO_LIMIT + 1)
+        return {"width": 720, "height": 1280, "duration": 12}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare_video)
+
+    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == ["This TikTok video exceeds Telegram's 50 MB upload limit."]
+    assert len(folders) == 1
+    assert not folders[0].exists()
+
+
+async def test_tiktok_failure_cleans_up_and_omits_url_from_log(send, monkeypatch, caplog):
+    folders = []
+
+    def fail(_url, folder):
+        folders.append(folder)
+        (folder / "source.mp4.part").touch()
+        raise VideoError("secret URL")
+
+    monkeypatch.setattr("medier.bot.download_tiktok", fail)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+
+    assert "couldn't send that TikTok video" in reply
+    assert len(folders) == 1
+    assert not folders[0].exists()
+    assert "secret URL" not in caplog.text
 
 
 async def test_unsupported_link(send):
@@ -110,7 +162,8 @@ async def test_plain_text_gets_help(send):
 
 async def test_replies_are_per_update(send):
     assert len(await send(OWNER, "/start")) == 1
-    assert await send(OWNER, TIKTOK, _url(TIKTOK)) == [NOT_YET]
+    url = "https://youtube.com/watch?v=1"
+    assert await send(OWNER, url, _url(url)) == ["That link isn't supported yet."]
 
 
 async def test_stranger_is_ignored_and_logged(send, caplog):
