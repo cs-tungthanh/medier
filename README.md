@@ -10,7 +10,7 @@ git config core.hooksPath .githooks   # enable the hooks: secret scanning and co
 git config commit.template .gitmessage
 cp .env.example .env                   # fill in BOT_TOKEN and ALLOWED_USER_IDS
 uv sync
-uv run medier
+make start
 ```
 
 Work is tracked in GitHub Issues and the project board. Commits follow Conventional Commits; see [CONTRIBUTING.md](CONTRIBUTING.md).
