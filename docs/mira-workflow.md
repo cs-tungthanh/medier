@@ -43,7 +43,7 @@ Closes #<issue-number>
 | The PR is opened | In Progress → **In review** |
 | The PR is merged | In review → **Done** |
 
-Mira only moves cards of issues it is working on. Until the board has an **In review** status option, the card stays in In Progress while the PR is open.
+Mira only moves cards of issues it is working on.
 
 ## Review and merge
 
