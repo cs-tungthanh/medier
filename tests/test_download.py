@@ -167,10 +167,10 @@ def test_fetch_photo(monkeypatch, tmp_path):
     assert (media.kind, media.path.read_bytes(), media.width, media.height) == (Kind.PHOTO, b"jpeg-bytes", 720, 1280)
 
 
-def gallery(monkeypatch, messages):
+def gallery(monkeypatch, messages, path="/p/c/"):
     def run(command, **kwargs):
         assert "--config-ignore" in command and "--dump-json" in command
-        assert command[-1] == "https://www.instagram.com/p/c/"
+        assert command[-1] == "https://www.instagram.com" + path
         return SimpleNamespace(stdout=json.dumps(messages))
 
     monkeypatch.setattr(download.subprocess, "run", run)
@@ -308,3 +308,77 @@ def test_gallery_video_over_limit(monkeypatch, tmp_path):
     gallery(monkeypatch, [[3, "https://cdn/v.mp4", {"count": 1, "video_url": "https://cdn/v.mp4"}]])
     with pytest.raises(TooLarge, match="video"):
         _fetch("https://www.instagram.com/p/c/", tmp_path)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_real_gallery_dl_music_post(monkeypatch, tmp_path, count):
+    calls = fake_ydl(monkeypatch, info=None)
+    # Run the installed CLI with its real parser and JSON serialization, offline.
+    script = """
+import gallery_dl
+from gallery_dl.extractor.instagram import InstagramPostExtractor, InstagramAPI
+
+def photo(i):
+    image = {"url": f"https://cdn/{i}.jpg", "width": 720, "height": 900}
+    return {"pk": i, "image_versions2": {"candidates": [image]}}
+
+post = dict(photo(1), code="c", taken_at=1700000000, caption={"text": "music"})
+post["music_metadata"] = {"music_info": {"music_asset_info": {"progressive_download_url": "https://cdn/music.m4a"}}}
+if COUNT > 1:
+    post["carousel_media"] = [photo(i+1) for i in range(COUNT)]
+InstagramPostExtractor.login = lambda self: None
+InstagramAPI.media = lambda self, shortcode: [post]
+gallery_dl.main()
+"""
+    run = download.subprocess.run
+
+    def offline(command, **kwargs):
+        assert command[1:3] == ["-m", "gallery_dl"]
+        result = run([command[0], "-c", f"COUNT={count}\n" + script, *command[3:]], **kwargs)
+        assert json.loads(result.stdout)[0][1]["count"] == count + 1
+        return result
+
+    monkeypatch.setattr(download.subprocess, "run", offline)
+    post = _fetch("https://www.instagram.com/p/c/", tmp_path)
+    assert post.caption == "music"
+    assert calls["urlopen"] == [f"https://cdn/{i + 1}.jpg" for i in range(count)]
+
+
+@pytest.mark.parametrize("path", ["/share/abc/", "/reel/abc/"])
+def test_gallery_routes(monkeypatch, tmp_path, path):
+    calls = fake_ydl(monkeypatch, info={"entries": [PHOTO_POST]})
+    gallery(monkeypatch, [[3, "https://cdn/a", {"count": 1}]], path)
+    _fetch(f"https://instagram.com{path}?igsh=SECRET", tmp_path)
+    assert calls["urlopen"] == ["https://cdn/a"]
+
+
+def test_partial_carousel(monkeypatch, tmp_path):
+    calls = fake_ydl(monkeypatch, info=None)
+    urls = [f"https://cdn/{i}" for i in range(3)]
+    gallery(monkeypatch, [[3, url, {"count": 3}] for url in urls])
+
+    def open_item(self, url):
+        calls["urlopen"].append(url)
+        if url == urls[1]:
+            raise TransportError("timed out")
+        return FakeResponse(url.encode())
+
+    monkeypatch.setattr(download.yt_dlp.YoutubeDL, "urlopen", open_item)
+    post = _fetch("https://instagram.com/p/c/", tmp_path)
+    assert [item.path.read_text() for item in post.files] == [urls[0], urls[2]]
+    assert post.skipped == ("Item 2 skipped: Couldn't download the photo. Try again later.",)
+
+
+def test_no_successful_downloads(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=None, photo_error=TimeoutError())
+    gallery(monkeypatch, [[3, f"https://cdn/{i}", {"count": 2}] for i in range(2)])
+    with pytest.raises(DownloadFailed, match=r"Item 1 skipped:.*\nItem 2 skipped:"):
+        _fetch("https://instagram.com/p/c/", tmp_path)
+
+
+def test_gallery_deleted_post(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    gallery(monkeypatch, [[-1, {"error": "NotFoundError", "message": "Requested post could not be found"}]])
+    with pytest.raises(DownloadFailed, match="removed"):
+        _fetch("https://instagram.com/p/c/", tmp_path)
+    assert "NotFoundError" in caplog.text

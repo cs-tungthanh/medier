@@ -43,7 +43,9 @@ def _album_item(media: MediaFile, caption: str | None) -> InputMediaPhoto | Inpu
 
 async def send_post(message: Message, post: Post) -> None:
     author = f"@{post.uploader}" if post.uploader else None
-    caption = "\n\n".join(filter(None, (author, post.caption)))[:1024] or None
+    text = "\n\n".join(filter(None, (author, post.caption)))
+    # Budget 1024 UTF-16 units, dropping any incomplete surrogate pair at the cut.
+    caption = text.encode("utf-16-le")[:2048].decode("utf-16-le", errors="ignore") or None
     # Documents cannot share an album with photos or videos. Preserve their position.
     for documents, run in groupby(post.files, key=lambda item: item.kind is Kind.DOCUMENT):
         for batch in batched(run, 1 if documents else 10):
@@ -53,6 +55,8 @@ async def send_post(message: Message, post: Post) -> None:
                 items = [_album_item(item, caption if i == 0 else None) for i, item in enumerate(batch)]
                 await message.reply_media_group(media=items)
             caption = None
+    if post.skipped:
+        await message.reply("\n".join(post.skipped))
 
 
 async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:

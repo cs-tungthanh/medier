@@ -51,6 +51,7 @@ class Post:
     files: list[MediaFile]
     uploader: str | None = None
     caption: str | None = None
+    skipped: tuple[str, ...] = ()
 
 
 _URL = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
@@ -182,8 +183,13 @@ def _download_photo(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], workdir: Path)
 def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) -> MediaFile:
     kind = "video" if video else "photo"
     try:
-        with ydl.urlopen(url) as response:
-            data = response.read(MAX_UPLOAD_BYTES + 1)
+        with ydl.urlopen(url) as response, path.open("wb") as output:
+            size = 0
+            while chunk := response.read(256 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise TooLarge(f"The {kind} is larger than 50 MB.")
+                output.write(chunk)
     except HTTPError as exc:
         log.info("media download failed: HTTP %s", exc.status)
         if exc.status in (403, 404, 410):
@@ -192,15 +198,12 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
     except (RequestError, OSError) as exc:
         log.info("media download failed: %s", type(exc).__name__)
         raise DownloadFailed(f"Couldn't download the {kind}. Try again later.") from exc
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise TooLarge(f"The {kind} is larger than 50 MB.")
-    if not data:
+    if not size:
         raise DownloadFailed(f"Couldn't download the {kind}.")
-    path.write_bytes(data)
     width, height, duration = probe(path)
     if video:
         return MediaFile(path, Kind.VIDEO, width, height, duration)
-    return MediaFile(path, photo_kind(len(data), width, height), width, height)
+    return MediaFile(path, photo_kind(size, width, height), width, height)
 
 
 def _gallery_post(url: str, workdir: Path) -> Post:
@@ -215,6 +218,9 @@ def _gallery_post(url: str, workdir: Path) -> Post:
                 "--dump-json",
                 "-o",
                 "extractor.instagram.videos=merged",
+                # Include audio in the manifest because gallery-dl counts it even when hidden.
+                "-o",
+                "extractor.instagram.audio=true",
                 url,
             ],
             capture_output=True,
@@ -223,27 +229,43 @@ def _gallery_post(url: str, workdir: Path) -> Post:
         )
         messages = json.loads(result.stdout)
     except subprocess.CalledProcessError as exc:
-        raise DownloadFailed(_explain(exc.stderr.decode(errors="replace"))) from exc
+        error = exc.stderr.decode(errors="replace")
+        log.info("gallery-dl failed: %s", redact(error))
+        raise DownloadFailed(_explain(error)) from exc
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        log.info("gallery-dl failed: %s", type(exc).__name__)
         raise DownloadFailed("Couldn't read that post. Try again later.") from exc
 
     # DataJob can report extraction errors in JSON even when the process exits successfully.
     for message in messages:
         if message[0] == -1:
-            raise DownloadFailed(_explain(str(message[1])))
+            error = message[1]
+            log.info("gallery-dl failed: %s", redact(error.get("error", "unknown")))
+            raise DownloadFailed(_explain(error.get("message", "")))
     entries = [msg for msg in messages if msg[0] == Message.Url]
     if not entries:
         raise DownloadFailed("Couldn't find any photo or video in that post.")
     metadata = entries[0][2]
     if len(entries) != metadata["count"]:
         raise DownloadFailed("Couldn't read the entire carousel.")
+    visuals = [entry for entry in entries if not entry[2].get("audio_url")]
+    if not visuals:
+        raise DownloadFailed("Couldn't find any photo or video in that post.")
     files = []
+    skipped = []
     with yt_dlp.YoutubeDL(_ydl_options(workdir)) as ydl:
-        for index, (_, media_url, item) in enumerate(entries):
+        for index, (_, media_url, item) in enumerate(visuals, 1):
             video = bool(item.get("video_url"))
             path = workdir / f"{index}.{'mp4' if video else 'jpg'}"
-            files.append(_download_media(ydl, media_url, path, video))
-    return Post(files, metadata.get("username"), metadata.get("description"))
+            try:
+                files.append(_download_media(ydl, media_url, path, video))
+            except DownloadFailed as exc:
+                if len(visuals) == 1:
+                    raise
+                skipped.append(f"Item {item.get('num', index)} skipped: {exc}")
+    if not files:
+        raise DownloadFailed("\n".join(skipped))
+    return Post(files, metadata.get("username"), metadata.get("description"), tuple(skipped))
 
 
 def _fetch(url: str, workdir: Path) -> Post:
@@ -294,7 +316,7 @@ def _explain(error: str) -> str:
         return "That post needs a login (private or age-restricted)."
     if "rate-limit" in text or "429" in text:
         return "Instagram is rate-limiting me right now. Try again in a few minutes."
-    if "404" in text or "not found" in text or "unavailable" in text:
+    if "404" in text or "not found" in text or "could not be found" in text or "unavailable" in text:
         return "That post doesn't exist or was removed."
     return "Couldn't download that post."
 
