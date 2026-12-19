@@ -80,6 +80,10 @@ class DownloadFailed(Exception):
     """A download that failed for a reason worth telling the user."""
 
 
+class _GalleryLoginRequired(DownloadFailed):
+    pass
+
+
 class TooLarge(DownloadFailed):
     pass
 
@@ -173,13 +177,6 @@ def photo_kind(size: int, width: int | None, height: int | None) -> Kind:
     return Kind.PHOTO
 
 
-def _download_photo(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], workdir: Path) -> MediaFile | None:
-    url = best_photo_url(entry)
-    if not url:
-        return None
-    return _download_media(ydl, url, workdir / "photo.jpg", False)
-
-
 def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) -> MediaFile:
     kind = "video" if video else "photo"
     try:
@@ -204,6 +201,12 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
     if video:
         return MediaFile(path, Kind.VIDEO, width, height, duration)
     return MediaFile(path, photo_kind(size, width, height), width, height)
+
+
+def _gallery_error(error: str) -> DownloadFailed:
+    if _needs_login(redact(error).lower()):
+        return _GalleryLoginRequired(_explain(error))
+    return DownloadFailed(_explain(error))
 
 
 def _gallery_post(url: str, workdir: Path) -> Post:
@@ -231,7 +234,7 @@ def _gallery_post(url: str, workdir: Path) -> Post:
     except subprocess.CalledProcessError as exc:
         error = exc.stderr.decode(errors="replace")
         log.info("gallery-dl failed: %s", redact(error))
-        raise DownloadFailed(_explain(error)) from exc
+        raise _gallery_error(error) from exc
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         log.info("gallery-dl failed: %s", type(exc).__name__)
         raise DownloadFailed("Couldn't read that post. Try again later.") from exc
@@ -241,7 +244,7 @@ def _gallery_post(url: str, workdir: Path) -> Post:
         if message[0] == -1:
             error = message[1]
             log.info("gallery-dl failed: %s", redact(error.get("error", "unknown")))
-            raise DownloadFailed(_explain(error.get("message", "")))
+            raise _gallery_error(error.get("message", ""))
     entries = [msg for msg in messages if msg[0] == Message.Url]
     if not entries:
         raise DownloadFailed("Couldn't find any photo or video in that post.")
@@ -268,55 +271,98 @@ def _gallery_post(url: str, workdir: Path) -> Post:
     return Post(files, metadata.get("username"), metadata.get("description"), tuple(skipped))
 
 
+_POST = re.compile(r"/(?!share/)(?:[\w.]+/)?(?:p|reels?|tv)/[\w-]+/?")
+_SHARE = re.compile(r"/share/(?:p/|reels?/|tv/)?[\w-]+/?")
+
+
 def _fetch(url: str, workdir: Path) -> Post:
-    # Only pass individual post URLs to gallery-dl, never an entire profile.
     path = urlsplit(url).path
-    if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?|/share/[\w-]+/?", path):
-        return _gallery_post("https://www.instagram.com" + path, workdir)
+    if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
+        url = "https://www.instagram.com" + path
+        try:
+            return _gallery_post(url, workdir)
+        except _GalleryLoginRequired:
+            log.info("gallery-dl requires login, trying yt-dlp")
     return _fetch_ytdlp(url, workdir)
+
+
+def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
+    # yt-dlp needs the post shortcode, not the share token.
+    try:
+        with ydl.urlopen(url) as response:
+            target = urlsplit(response.url)
+    except (RequestError, OSError) as exc:
+        raise DownloadFailed(_explain(str(exc))) from exc
+    if target.hostname not in {"www.instagram.com", "instagram.com", "m.instagram.com"} or not _POST.fullmatch(
+        target.path
+    ):
+        raise DownloadFailed("Couldn't resolve that share link. Send the original Instagram post link.")
+    return "https://www.instagram.com" + target.path
+
+
+def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaFile:
+    if entry.get("formats"):
+        try:
+            media = _downloaded_video(ydl.process_ie_result(entry, download=True))
+        except DownloadError as exc:
+            raise DownloadFailed(_explain(str(exc))) from exc
+        if media is None:
+            raise TooLarge("Couldn't download the video; it's probably over Telegram's 50 MB bot limit.")
+        return media
+    url = best_photo_url(entry)
+    if not url:
+        raise DownloadFailed("Couldn't find any photo or video in that post.")
+    return _download_media(ydl, url, path, False)
 
 
 def _fetch_ytdlp(url: str, workdir: Path) -> Post:
     with yt_dlp.YoutubeDL(_ydl_options(workdir)) as ydl:
+        if _SHARE.fullmatch(urlsplit(url).path):
+            url = _resolve_share(ydl, url)
         try:
-            # Read the post once, unprocessed: yt-dlp refuses to "download" a post that has no video,
-            # even with ignore_no_formats_error, so photos are handled separately below.
+            # Keep photo entries that yt-dlp would discard for having no video formats.
             info = ydl.extract_info(url, download=False, process=False)
             if not info:
                 raise DownloadFailed("Couldn't read that post.")
-            if "entries" in info:
-                path = urlsplit(url).path
-                if re.fullmatch(r"/(?:[\w.]+/)?(?:reels?|tv)/[\w-]+/?", path):
-                    return _gallery_post("https://www.instagram.com" + path, workdir)
+            if "entries" in info and not _POST.fullmatch(urlsplit(url).path):
                 raise DownloadFailed("Send a link to an individual Instagram post.")
-            entry = info
-            if entry.get("formats"):
-                entry = ydl.process_ie_result(entry, download=True)
+            entries = list(info["entries"]) if "entries" in info else [info]
         except DownloadError as exc:
             raise DownloadFailed(_explain(str(exc))) from exc
-        if entry.get("formats"):
-            media = _downloaded_video(entry)
-            if media is None:
-                # A video exists but no file was written; max_filesize skips videos estimated above 50 MB.
-                raise TooLarge("Couldn't download the video; it's probably over Telegram's 50 MB bot limit.")
-        else:
-            media = _download_photo(ydl, entry, workdir)
-        if media is None:
+        if not entries:
             raise DownloadFailed("Couldn't find any photo or video in that post.")
+        files = []
+        skipped = []
+        for index, entry in enumerate(entries, 1):
+            try:
+                files.append(_yt_item(ydl, entry or {}, workdir / f"{index}.jpg"))
+            except DownloadFailed as exc:
+                if len(entries) == 1:
+                    raise
+                skipped.append(f"Item {index} skipped: {exc}")
+        if not files:
+            raise DownloadFailed("\n".join(skipped))
+        first = entries[0] or {}
         return Post(
-            files=[media],
-            uploader=entry.get("channel") or entry.get("uploader") or info.get("channel"),
-            caption=entry.get("description") or info.get("description"),
+            files=files,
+            uploader=info.get("channel") or first.get("channel") or info.get("uploader") or first.get("uploader"),
+            caption=info.get("description") or first.get("description"),
+            skipped=tuple(skipped),
         )
 
 
+def _needs_login(text: str) -> bool:
+    markers = ("login", "private", "registered users", "unauthorized", "isn't available to everyone")
+    return bool(re.search(r"\b401\b", text)) or any(marker in text for marker in markers)
+
+
 def _explain(error: str) -> str:
-    text = error.lower()
-    if "login" in text or "private" in text or "registered users" in text:
-        return "That post needs a login (private or age-restricted)."
-    if "rate-limit" in text or "429" in text:
+    text = redact(error).lower()
+    if _needs_login(text):
+        return "That post needs a login (private or audience-restricted)."
+    if "rate-limit" in text or re.search(r"\b429\b", text):
         return "Instagram is rate-limiting me right now. Try again in a few minutes."
-    if "404" in text or "not found" in text or "could not be found" in text or "unavailable" in text:
+    if re.search(r"\b404\b", text) or "not found" in text or "could not be found" in text or "unavailable" in text:
         return "That post doesn't exist or was removed."
     return "Couldn't download that post."
 

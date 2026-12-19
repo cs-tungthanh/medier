@@ -325,3 +325,12 @@ async def test_skipped_item_note_after_media(make_bot):
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert _calls(send.session)[1:-1] == [("SendPhoto", None), ("SendMessage", "Item 2 skipped: over 50 MB")]
+
+
+async def test_unpaired_surrogate_in_caption(make_bot):
+    async def fetcher(url, workdir):
+        return Post([MediaFile(workdir / "1.jpg", Kind.PHOTO)], caption="hello\ud83d!")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert send.session.sent[1].caption == "hello!"

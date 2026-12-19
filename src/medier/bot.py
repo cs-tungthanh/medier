@@ -45,7 +45,7 @@ async def send_post(message: Message, post: Post) -> None:
     author = f"@{post.uploader}" if post.uploader else None
     text = "\n\n".join(filter(None, (author, post.caption)))
     # Budget 1024 UTF-16 units, dropping any incomplete surrogate pair at the cut.
-    caption = text.encode("utf-16-le")[:2048].decode("utf-16-le", errors="ignore") or None
+    caption = text.encode("utf-16-le", errors="ignore")[:2048].decode("utf-16-le", errors="ignore") or None
     # Documents cannot share an album with photos or videos. Preserve their position.
     for documents, run in groupby(post.files, key=lambda item: item.kind is Kind.DOCUMENT):
         for batch in batched(run, 1 if documents else 10):
