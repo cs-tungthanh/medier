@@ -11,3 +11,7 @@ Use Matt Pocock's default triage labels. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 This repo uses a single glossary and ADR directory. See `docs/agents/domain.md`.
+
+### Mira workflow
+
+Mira picks up `mira`-labelled Todo issues from the project board. See `docs/mira-workflow.md`.
