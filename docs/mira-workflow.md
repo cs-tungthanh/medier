@@ -61,4 +61,18 @@ Mira only moves cards of issues it is working on.
 
 ## Review and merge
 
-Every PR first goes to the Reviewer assistant. Mira addresses its findings, then the PR waits for Tung, who makes the merge decision. Mira does not merge its own PRs.
+1. The **Reviewer** reviews the current PR head and posts findings on the PR.
+2. The **Triager** is a separate Codex assistant, distinct from both the Builder and the Reviewer. It reads the code at that head and tries to disprove each finding by tracing the relevant path and checking tests and counterexamples. It returns one row per finding to the coordinator using the table below. It never edits files, pushes, approves or merges.
+3. The **coordinator** sends Tung one decision card with the full table, including skipped findings. Tung marks each **Needs you** item **in** or **out** of this PR and selects any findings to include in a follow-up issue. Skipping a finding never creates an issue automatically.
+
+| PR finding | Triager verdict | What to include |
+|---|---|---|
+| Link or ID | **Must fix** | Evidence of a real defect, such as a code path and input that produce the wrong result. |
+| Link or ID | **Skip or follow-up** | Why the finding does not warrant a change in this PR. |
+| Link or ID | **Needs you** | The product or scope decision Tung must make, or what the Triager could not verify. |
+
+The card offers three actions. The coordinator starts Tung’s choice immediately, without a second confirmation.
+
+- **Send must-fix items to the Builder.** Send only the fixes Tung approved, including any **Needs you** items marked **in**. After the Builder pushes each fix round, repeat the review, triage and decision card on the new head.
+- **Run a live test first.** Run the test and bring the result back to Tung with the updated table for a decision on fixes or merge.
+- **Merge and put the rest in a follow-up issue.** This choice authorizes the coordinator to merge the PR. Open one issue for only the findings Tung selected. If Tung selected none, merge without filing an issue.

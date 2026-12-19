@@ -18,4 +18,6 @@ Start work only when Tung asks. The daily sweep is off. Follow [the Mira workflo
 
 - Run at most 3 Builder tasks at once. Sequence dependent tickets and tickets that touch the same area.
 - Keep the main checkout on `main`. Give each ticket and each review its own worktree. Remove them after the PR merges or closes.
-- Use one branch and one issue-closing PR per ticket. Rebase onto the latest `origin/main` before requesting review. Leave the merge to Tung.
+- Use one branch and one issue-closing PR per ticket. Rebase onto the latest `origin/main` before requesting review. Only Tung can authorize a merge.
+- After the Reviewer posts findings on the PR, a separate read-only Codex Triager checks each one against the code. The coordinator sends Tung one [decision card](docs/mira-workflow.md#review-and-merge) with all findings.
+- Start Tung’s chosen action immediately without asking again. The Builder fixes only approved items. File follow-ups only when Tung selects them. Repeat review, triage and Tung’s decision after every fix round.
