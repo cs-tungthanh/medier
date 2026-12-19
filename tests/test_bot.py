@@ -273,3 +273,37 @@ async def test_oversized_photo_is_sent_as_document(make_bot):
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert [name for name, _ in _calls(send.session)] == ["SendMessage", "SendDocument", "DeleteMessage"]
+
+
+@pytest.mark.parametrize(("count", "sizes"), [(2, [2]), (10, [10]), (11, [10, 1]), (20, [10, 10])])
+async def test_mixed_album(make_bot, count, sizes):
+    async def fetcher(url, workdir):
+        files = []
+        for i in range(count):
+            path = workdir / str(i)
+            path.write_bytes(b"media")
+            files.append(MediaFile(path, Kind.VIDEO if i % 2 else Kind.PHOTO, 720, 1280, 9))
+        return Post(files, uploader="owner", caption="a" * 1100)
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    batches = send.session.sent[1:-1]
+    groups = [getattr(method, "media", [method]) for method in batches]
+    assert list(map(len, groups)) == sizes
+    items = [item for group in groups for item in group]
+    assert [item.caption for item in items] == [("@owner\n\n" + "a" * 1100)[:1024]] + [None] * (count - 1)
+    assert [getattr(item, "media", getattr(item, "photo", None)).path.name for item in items] == list(
+        map(str, range(count))
+    )
+    assert items[1].supports_streaming and items[1].duration == 9
+
+
+async def test_document_preserves_album_order(make_bot):
+    async def fetcher(url, workdir):
+        kinds = [Kind.PHOTO, Kind.VIDEO, Kind.DOCUMENT, Kind.PHOTO]
+        return Post([MediaFile(workdir / str(i), kind) for i, kind in enumerate(kinds)], caption="once")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert _calls(send.session)[1:-1] == [("SendMediaGroup", None), ("SendDocument", None), ("SendPhoto", None)]
+    assert send.session.sent[1].media[0].caption == "once"

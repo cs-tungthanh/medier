@@ -2,6 +2,7 @@ import asyncio
 import logging
 import tempfile
 from collections.abc import Awaitable, Callable
+from itertools import batched, groupby
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -9,11 +10,11 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message
 
 from medier import download
 from medier.config import Settings
-from medier.download import DownloadFailed, Kind, Post, redact
+from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
 from medier.links import Link, Platform, links_in
 from medier.tiktok import download_tiktok
 from medier.video import VideoError, VideoTooLarge, download_and_send_video
@@ -26,23 +27,49 @@ MAX_PARALLEL_DOWNLOADS = 2
 Fetcher = Callable[[str, Path], Awaitable[Post]]
 
 
+def _album_item(media: MediaFile, caption: str | None) -> InputMediaPhoto | InputMediaVideo:
+    file = FSInputFile(media.path)
+    if media.kind is Kind.PHOTO:
+        return InputMediaPhoto(media=file, caption=caption)
+    return InputMediaVideo(
+        media=file,
+        width=media.width,
+        height=media.height,
+        duration=media.duration,
+        supports_streaming=True,
+        caption=caption,
+    )
+
+
 async def send_post(message: Message, post: Post) -> None:
-    caption = f"@{post.uploader}" if post.uploader else None
-    for media in post.files:
-        file = FSInputFile(media.path)
-        if media.kind is Kind.VIDEO:
-            await message.reply_video(
-                file,
-                width=media.width,
-                height=media.height,
-                duration=media.duration,
-                supports_streaming=True,
-                caption=caption,
-            )
-        elif media.kind is Kind.PHOTO:
-            await message.reply_photo(file, caption=caption)
-        else:
-            await message.reply_document(file, caption=caption)
+    author = f"@{post.uploader}" if post.uploader else None
+    caption = "\n\n".join(filter(None, (author, post.caption)))[:1024] or None
+    # Documents cannot share an album with photos or videos. Preserve their position.
+    for documents, run in groupby(post.files, key=lambda item: item.kind is Kind.DOCUMENT):
+        for batch in batched(run, 1 if documents else 10):
+            if len(batch) == 1:
+                await _send_single(message, batch[0], caption)
+            else:
+                items = [_album_item(item, caption if i == 0 else None) for i, item in enumerate(batch)]
+                await message.reply_media_group(media=items)
+            caption = None
+
+
+async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:
+    file = FSInputFile(media.path)
+    if media.kind is Kind.VIDEO:
+        await message.reply_video(
+            file,
+            width=media.width,
+            height=media.height,
+            duration=media.duration,
+            supports_streaming=True,
+            caption=caption,
+        )
+    elif media.kind is Kind.PHOTO:
+        await message.reply_photo(file, caption=caption)
+    else:
+        await message.reply_document(file, caption=caption)
 
 
 def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Router:
