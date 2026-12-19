@@ -1,8 +1,10 @@
 import asyncio
 import io
+import json
 import logging
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from yt_dlp.networking.exceptions import HTTPError, TransportError
@@ -16,7 +18,7 @@ from medier.download import (
     _downloaded_video,
     _explain,
     _fetch,
-    _first_entry,
+    _fetch_ytdlp,
     best_photo_url,
     fetch,
     photo_kind,
@@ -32,11 +34,6 @@ def test_best_photo_url_takes_last_thumbnail():
 def test_best_photo_url_falls_back_to_thumbnail_field():
     assert best_photo_url({"thumbnails": [{"id": "0"}], "thumbnail": "only"}) == "only"
     assert best_photo_url({}) is None
-
-
-def test_first_entry_of_playlist():
-    assert _first_entry({"entries": [None, {"id": "a"}, {"id": "b"}]}) == {"id": "a"}
-    assert _first_entry({"id": "single"}) == {"id": "single"}
 
 
 def test_downloaded_video_uses_reported_values_when_probe_fails(tmp_path, monkeypatch):
@@ -120,6 +117,7 @@ def fake_ydl(monkeypatch, *, info, process=None, photo=b"jpeg-bytes", extract_er
 
         def extract_info(self, url, download, process):
             assert (download, process) == (False, False), "must read the post once, unprocessed"
+            calls["extract"] = url
             if extract_error:
                 raise extract_error
             return info
@@ -134,7 +132,9 @@ def fake_ydl(monkeypatch, *, info, process=None, photo=b"jpeg-bytes", extract_er
             calls["urlopen"].append(url)
             if photo_error:
                 raise photo_error
-            return FakeResponse(photo)
+            response = FakeResponse(photo)
+            response.url = "https://www.instagram.com/p/c/?igsh=test"
+            return response
 
     monkeypatch.setattr(download.yt_dlp, "YoutubeDL", FakeYDL)
     monkeypatch.setattr(download, "probe", lambda path: (720, 1280, 10))
@@ -163,22 +163,57 @@ def test_fetch_video_skipped_for_size(monkeypatch, tmp_path):
 
 def test_fetch_photo(monkeypatch, tmp_path):
     calls = fake_ydl(monkeypatch, info=PHOTO_POST)
-    post = _fetch("https://www.instagram.com/p/photo1/", tmp_path)
+    post = _fetch_ytdlp("https://www.instagram.com/p/photo1/", tmp_path)
     assert calls["process"] == 0, "photo posts must not go through yt-dlp's download step"
     assert calls["urlopen"] == ["https://cdn/original.jpg"]
     [media] = post.files
     assert (media.kind, media.path.read_bytes(), media.width, media.height) == (Kind.PHOTO, b"jpeg-bytes", 720, 1280)
 
 
-def test_fetch_carousel_takes_first_item(monkeypatch, tmp_path):
-    fake_ydl(monkeypatch, info={"_type": "playlist", "channel": "someone", "entries": [PHOTO_POST, VIDEO_POST]})
-    assert _fetch("https://www.instagram.com/p/c/", tmp_path).files[0].kind is Kind.PHOTO
+def gallery(monkeypatch, messages, path="/p/c/"):
+    def run(command, **kwargs):
+        assert "--config-ignore" in command and "--dump-json" in command
+        assert command[-1] == "https://www.instagram.com" + path
+        return SimpleNamespace(stdout=json.dumps(messages))
+
+    monkeypatch.setattr(download.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("count", [1, 3, 12])
+def test_gallery_post_in_source_order(monkeypatch, tmp_path, count):
+    calls = fake_ydl(monkeypatch, info=None)
+    urls = [f"https://cdn/{i}" for i in range(count)]
+    meta = {"count": count, "username": "owner", "description": "caption"}
+    gallery(
+        monkeypatch,
+        [[2, meta], *[[3, url, dict(meta, video_url=url if i % 2 else None)] for i, url in enumerate(urls)]],
+    )
+    post = _fetch("https://m.instagram.com/p/c/?igsh=SECRET", tmp_path)
+    assert calls["urlopen"] == urls
+    assert (post.uploader, post.caption) == ("owner", "caption")
+    assert [file.kind for file in post.files] == [Kind.VIDEO if i % 2 else Kind.PHOTO for i in range(count)]
+    assert len({file.path for file in post.files}) == count
+
+
+@pytest.mark.parametrize(
+    ("messages", "error"),
+    [
+        ([[-1, {"message": "login required"}]], "needs a login"),
+        ([[3, "https://cdn/1", {"count": 2}]], "entire carousel"),
+        ([], "Couldn't find"),
+    ],
+)
+def test_gallery_failure(monkeypatch, tmp_path, messages, error):
+    fake_ydl(monkeypatch, info=None, extract_error=DownloadError("login required"))
+    gallery(monkeypatch, messages)
+    with pytest.raises(DownloadFailed, match=error):
+        _fetch("https://www.instagram.com/p/c/", tmp_path)
 
 
 def test_fetch_large_photo_becomes_document(monkeypatch, tmp_path):
     monkeypatch.setattr(download, "MAX_PHOTO_BYTES", 5)
     fake_ydl(monkeypatch, info=PHOTO_POST, photo=b"x" * 6)
-    assert _fetch("https://www.instagram.com/p/photo1/", tmp_path).files[0].kind is Kind.DOCUMENT
+    assert _fetch_ytdlp("https://www.instagram.com/p/photo1/", tmp_path).files[0].kind is Kind.DOCUMENT
 
 
 @pytest.mark.parametrize(
@@ -193,7 +228,7 @@ def test_fetch_large_photo_becomes_document(monkeypatch, tmp_path):
 def test_fetch_photo_network_errors_become_download_failed(monkeypatch, tmp_path, error, message):
     fake_ydl(monkeypatch, info=PHOTO_POST, photo_error=error)
     with pytest.raises(DownloadFailed, match=message):
-        _fetch("https://www.instagram.com/p/photo1/", tmp_path)
+        _fetch_ytdlp("https://www.instagram.com/p/photo1/", tmp_path)
 
 
 def test_fetch_ytdlp_error_is_explained(monkeypatch, tmp_path):
@@ -203,13 +238,13 @@ def test_fetch_ytdlp_error_is_explained(monkeypatch, tmp_path):
         extract_error=DownloadError("ERROR: This content is only available for registered users"),
     )
     with pytest.raises(DownloadFailed, match="needs a login"):
-        _fetch("https://www.instagram.com/p/private/", tmp_path)
+        _fetch_ytdlp("https://www.instagram.com/p/private/", tmp_path)
 
 
 def test_fetch_post_without_media(monkeypatch, tmp_path):
     fake_ydl(monkeypatch, info={"id": "x"})
     with pytest.raises(DownloadFailed, match="Couldn't find"):
-        _fetch("https://www.instagram.com/p/x/", tmp_path)
+        _fetch_ytdlp("https://www.instagram.com/p/x/", tmp_path)
 
 
 # --- limits, cancellation, redaction --------------------------------------------------------------
@@ -263,3 +298,148 @@ def test_ytdlp_logger_redacts_urls(caplog):
     logger.warning("fetching https://www.instagram.com/p/x/?igsh=SECRET")
     logger.error("ERROR: failed https://cdn/x?token=SECRET")
     assert "SECRET" not in caplog.text and caplog.text.count("<url>") == 2
+
+
+def test_playlist_does_not_expand_profile(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info={"entries": [PHOTO_POST, VIDEO_POST]})
+    with pytest.raises(DownloadFailed, match="individual"):
+        _fetch("https://www.instagram.com/owner/", tmp_path)
+
+
+def test_gallery_video_over_limit(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=None)
+    monkeypatch.setattr(download, "MAX_UPLOAD_BYTES", 5)
+    gallery(monkeypatch, [[3, "https://cdn/v.mp4", {"count": 1, "video_url": "https://cdn/v.mp4"}]])
+    with pytest.raises(TooLarge, match="video"):
+        _fetch("https://www.instagram.com/p/c/", tmp_path)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_real_gallery_dl_music_post(monkeypatch, tmp_path, count):
+    calls = fake_ydl(monkeypatch, info=None)
+    # Run the installed CLI with its real parser and JSON serialization, offline.
+    script = """
+import gallery_dl
+from gallery_dl.extractor.instagram import InstagramPostExtractor, InstagramAPI
+
+def photo(i):
+    image = {"url": f"https://cdn/{i}.jpg", "width": 720, "height": 900}
+    return {"pk": i, "image_versions2": {"candidates": [image]}}
+
+post = dict(photo(1), code="c", taken_at=1700000000, caption={"text": "music"})
+post["music_metadata"] = {"music_info": {"music_asset_info": {"progressive_download_url": "https://cdn/music.m4a"}}}
+if COUNT > 1:
+    post["carousel_media"] = [photo(i+1) for i in range(COUNT)]
+InstagramPostExtractor.login = lambda self: None
+InstagramAPI.media = lambda self, shortcode: [post]
+gallery_dl.main()
+"""
+    run = download.subprocess.run
+
+    def offline(command, **kwargs):
+        assert command[1:3] == ["-m", "gallery_dl"]
+        result = run([command[0], "-c", f"COUNT={count}\n" + script, *command[3:]], **kwargs)
+        assert json.loads(result.stdout)[0][1]["count"] == count + 1
+        return result
+
+    monkeypatch.setattr(download.subprocess, "run", offline)
+    post = _fetch("https://www.instagram.com/p/c/", tmp_path)
+    assert post.caption == "music"
+    assert calls["urlopen"] == [f"https://cdn/{i + 1}.jpg" for i in range(count)]
+
+
+@pytest.mark.parametrize("path", ["/share/abc/", "/share/p/abc/"])
+def test_gallery_routes(monkeypatch, tmp_path, path):
+    calls = fake_ydl(monkeypatch, info={"entries": [PHOTO_POST]})
+    gallery(monkeypatch, [[3, "https://cdn/a", {"count": 1}]], path)
+    _fetch(f"https://instagram.com{path}?igsh=SECRET", tmp_path)
+    assert calls["urlopen"] == ["https://cdn/a"]
+
+
+def test_partial_carousel(monkeypatch, tmp_path):
+    calls = fake_ydl(monkeypatch, info=None)
+    urls = [f"https://cdn/{i}" for i in range(3)]
+    gallery(monkeypatch, [[3, url, {"count": 3}] for url in urls])
+
+    def open_item(self, url):
+        calls["urlopen"].append(url)
+        if url == urls[1]:
+            raise TransportError("timed out")
+        return FakeResponse(url.encode())
+
+    monkeypatch.setattr(download.yt_dlp.YoutubeDL, "urlopen", open_item)
+    post = _fetch("https://instagram.com/p/c/", tmp_path)
+    assert [item.path.read_text() for item in post.files] == [urls[0], urls[2]]
+    assert post.skipped == ("Item 2 skipped: Couldn't download the photo. Try again later.",)
+
+
+def test_no_successful_downloads(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=None, photo_error=TimeoutError())
+    gallery(monkeypatch, [[3, f"https://cdn/{i}", {"count": 2}] for i in range(2)])
+    with pytest.raises(DownloadFailed, match=r"Item 1 skipped:.*\nItem 2 skipped:"):
+        _fetch("https://instagram.com/p/c/", tmp_path)
+
+
+def test_gallery_deleted_post(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    gallery(monkeypatch, [[-1, {"error": "NotFoundError", "message": "Requested post could not be found"}]])
+    with pytest.raises(DownloadFailed, match="removed"):
+        _fetch("https://instagram.com/p/c/", tmp_path)
+    assert "NotFoundError" in caplog.text
+
+
+REFUSAL = "'401 Unauthorized' for 'https://www.instagram.com/api/v1/media/4047573901575806577/info/'"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        REFUSAL,
+        "401",
+        "Unauthorized",
+        "This content isn't available to everyone: It can't be seen by certain audiences.",
+    ],
+)
+def test_login_errors(error):
+    assert "needs a login" in _explain(error)
+
+
+def test_status_codes_inside_ids_are_ignored():
+    assert _explain("Error reading 4047573901575806577") == _explain("unknown")
+    assert _explain("Error reading https://instagram.com/p/404/") == _explain("unknown")
+
+
+@pytest.mark.parametrize("path", ["/p/c/", "/share/abc/", "/share/p/abc/"])
+def test_public_album_after_gallery_refusal(monkeypatch, tmp_path, path):
+    gallery(monkeypatch, [[-1, {"error": "HttpError", "message": REFUSAL}]], path)
+    entries = [PHOTO_POST, VIDEO_POST, {"thumbnail": "https://cdn/last.jpg"}]
+    calls = fake_ydl(
+        monkeypatch, info={"entries": iter(entries), "channel": "owner", "description": "caption"}, process=_write_video
+    )
+    post = _fetch("https://www.instagram.com" + path, tmp_path)
+    assert calls["extract"] == "https://www.instagram.com/p/c/"
+    assert [item.kind for item in post.files] == [Kind.PHOTO, Kind.VIDEO, Kind.PHOTO]
+    assert len({item.path for item in post.files}) == 3
+    assert (post.uploader, post.caption) == ("owner", "caption")
+
+
+def test_reel_playlist_preserves_partial_downloads(monkeypatch, tmp_path):
+    calls = fake_ydl(monkeypatch, info={"entries": [PHOTO_POST, None, {"thumbnail": "https://cdn/last.jpg"}]})
+    post = _fetch("https://instagram.com/reel/abc/", tmp_path)
+    assert calls["urlopen"] == ["https://cdn/original.jpg", "https://cdn/last.jpg"]
+    assert len(post.files) == 2
+    assert post.skipped == ("Item 2 skipped: Couldn't find any photo or video in that post.",)
+
+
+@pytest.mark.parametrize(
+    "target", ["https://example.org/p/c/", "https://instagram.com/user/", "https://instagram.com/share/p/c/"]
+)
+def test_share_requires_instagram_post(monkeypatch, tmp_path, target):
+    gallery(monkeypatch, [[-1, {"message": REFUSAL}]], "/share/abc/")
+    calls = fake_ydl(monkeypatch, info=PHOTO_POST)
+    response = FakeResponse()
+    response.url = target
+    monkeypatch.setattr(download.yt_dlp.YoutubeDL, "urlopen", lambda self, url: response)
+    with pytest.raises(DownloadFailed, match="original Instagram post"):
+        _fetch("https://instagram.com/share/abc/", tmp_path)
+    assert "extract" not in calls
