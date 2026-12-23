@@ -1,10 +1,13 @@
 import asyncio
 import logging
+import sys
+from logging.handlers import RotatingFileHandler
 
 from pydantic import ValidationError
 
 from medier.bot import run
 from medier.config import Settings
+from medier.download import redact
 
 
 def load_settings() -> Settings:
@@ -16,7 +19,41 @@ def load_settings() -> Settings:
         raise SystemExit("Invalid settings in .env:\n" + "\n".join(lines)) from None
 
 
+class SafeFormatter(logging.Formatter):
+    """Redact the finished line, so other libraries' messages and tracebacks are covered too."""
+
+    def __init__(self, settings: Settings):
+        super().__init__("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        self.token = settings.bot_token
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record).replace(self.token.get_secret_value(), "<token>"))
+
+
+def configure_logging(settings: Settings) -> None:
+    """Log to a rotating file, and also to stderr when someone is watching it.
+
+    A redirected stderr (the LaunchAgent's stderr.log) is never rotated, so it gets no log lines
+    unless the file can't be opened.
+    """
+    handlers: list[logging.Handler] = []
+    failure = None
+    try:
+        path = settings.log_file.expanduser()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handlers.append(RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"))
+    except OSError as exc:
+        failure = type(exc).__name__
+    if failure or sys.stderr.isatty():
+        handlers.append(logging.StreamHandler())
+    for handler in handlers:
+        handler.setFormatter(SafeFormatter(settings))
+    logging.basicConfig(level=settings.log_level, handlers=handlers)
+    if failure:
+        logging.warning("File logging unavailable (%s), using stderr", failure)
+
+
 def main() -> None:
     settings = load_settings()
-    logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    configure_logging(settings)
     asyncio.run(run(settings))

@@ -35,10 +35,11 @@ in System Settings → Battery → Options. The display can turn off.
 agent="gui/$(id -u)/com.github.cs-tungthanh.medier"
 launchctl print "$agent"                       # status
 launchctl kickstart -k "$agent"                # restart after a code or .env change
-tail -f ~/Library/Logs/medier/{stdout,stderr}.log
+tail -F ~/.medier/medier.log                   # the bot's log
+tail -f ~/Library/Logs/medier/{stdout,stderr}.log   # crashes and output from before logging starts
 ```
 
-Look for `Run polling` in stderr, then send `/start` and a public Instagram,
+Look for `Run polling` in the log, then send `/start` and a public Instagram,
 TikTok or Facebook Reel link from an allowed account. Keep logs private as they can include user IDs.
 
 ```sh
@@ -47,6 +48,14 @@ make service-uninstall                         # stop and disable login startup
 
 Uninstalling keeps the logs and `.env`. Run it before moving the checkout or using
 `make start` again. Reinstall from the new location if you move the checkout.
+
+## Log
+
+The bot writes its log to `~/.medier/medier.log` (set `LOG_FILE` to move it), rotated at
+5 MiB with three backups. From a terminal it also prints to stderr. When stderr is
+redirected, as under the LaunchAgent, log lines go only to the file, so `stderr.log`
+does not grow with them. If the file can't be opened, the log goes to stderr instead.
+URLs, cookies and the bot token are redacted.
 
 ## Media cache
 

@@ -1,5 +1,6 @@
 """Download a single Facebook reel using yt-dlp's Facebook extractors."""
 
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -10,12 +11,15 @@ from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
 from medier.compress import SOURCE_LIMIT, direct_link
+from medier.download import redact, site_error
 from medier.tiktok import quiet_logger
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
 _HOSTS = {"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"}
 _REEL = re.compile(r"/reels?/(\d+)/?")
 _SHARE = re.compile(r"/share/[rv]/[\w-]+/?")
+
+log = logging.getLogger(__name__)
 
 
 def _reel_id(url: str) -> str | None:
@@ -75,8 +79,9 @@ def download_facebook(url: str, folder: Path) -> tuple[Path, str | None]:
                 raise VideoError("Not a Facebook reel link")
             # Rebuild the URL without credentials, custom ports, or tracking parameters.
             info = downloader.extract_info(f"https://www.facebook.com/reel/{reel_id}", download=True)
-    except (DownloadError, RequestError):
-        raise VideoError("Facebook could not provide a downloadable reel") from None
+    except (DownloadError, RequestError) as exc:
+        log.info("yt-dlp: %s", redact(str(exc)))
+        raise site_error(str(exc)) or VideoError("Facebook could not provide a downloadable reel") from None
 
     links = {item["format_id"]: item.get("url") for item in info.get("requested_downloads") or []}
     copies = [path for path in (folder / "hd.mp4", folder / "sd.mp4") if path.is_file()]

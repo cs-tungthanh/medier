@@ -4,10 +4,12 @@ import asyncio
 import logging
 import os
 import sqlite3
+import subprocess
 from datetime import datetime
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -15,6 +17,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     DeleteMessage,
+    GetMe,
     SendAnimation,
     SendDocument,
     SendMediaGroup,
@@ -25,7 +28,7 @@ from aiogram.methods import (
 )
 from aiogram.types import Animation, Chat, Document, Message, MessageEntity, PhotoSize, Update, User, Video
 
-from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
+from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router, startup_identity
 from medier.cache import cache_key
 from medier.compress import direct_link
 from medier.config import Settings
@@ -437,7 +440,7 @@ async def test_long_emoji_caption(make_bot):
 
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
-    assert send.session.sent[1].caption == "@ab\n\n" + "😀" * 509
+    assert send.session.sent[1].caption == ("@ab\n\n" + "😀" * 1100)[:1024]
 
 
 async def test_skipped_item_note_after_media(make_bot):
@@ -892,3 +895,59 @@ async def test_cache_file_is_private_in_a_shared_folder(make_bot, monkeypatch, c
     finally:
         os.umask(old)
     assert cache_path.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("platform", ["tiktok", "facebook"])
+@pytest.mark.parametrize(
+    ("error", "expected", "logged"),
+    [
+        ("You do not have permission to view this post. Log into an account", "needs a login", "permission"),
+        ("Video not available, status code 10204 https://cdn/x?sig=SECRET", "doesn't exist", "10204"),
+        ("Unsupported URL: https://example.org/?SECRET", "isn't supported", "Unsupported URL"),
+        ("HTTP Error 429: Too Many Requests", "rate-limiting", "429"),
+        ("Requested format is not available", "I couldn't send that", "format"),
+    ],
+)
+async def test_video_extraction_error_reply_and_log(send, monkeypatch, caplog, platform, error, expected, logged):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+    def fail(*args, **kwargs):
+        raise DownloadError(error)
+
+    monkeypatch.setattr(YoutubeDL, "extract_info", fail)
+    caplog.set_level(logging.INFO)
+    url = "https://www.tiktok.com/@user/video/123" if platform == "tiktok" else FACEBOOK
+    (reply,) = await send(OWNER, url, _url(url))
+    assert expected in reply
+    assert logged in caplog.text and "SECRET" not in reply + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("HttpError: '404 Not Found'", "doesn't exist"),
+        ("AuthRequired: authenticated cookies needed to log in", "login"),
+    ],
+)
+async def test_slideshow_site_error_is_explained(send, monkeypatch, error, expected):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    def gallery(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(1, "gallery-dl", stderr=error.encode())
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.subprocess.run", gallery)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert expected in reply and "video" not in reply
+
+
+async def test_startup_retries_network_failure(monkeypatch):
+    owner = User(id=42, is_bot=True, first_name="example")
+    client = AsyncMock()
+    client.me.side_effect = [TelegramNetworkError(method=GetMe(), message="offline")] * 8 + [owner]
+    sleep = AsyncMock()
+    monkeypatch.setattr("medier.bot.asyncio.sleep", sleep)
+    assert await startup_identity(client) == owner
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2, 4, 8, 16, 32, 60, 60]

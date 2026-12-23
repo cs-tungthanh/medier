@@ -1,3 +1,6 @@
+import io
+import logging
+
 import pytest
 from pydantic import ValidationError
 
@@ -8,7 +11,7 @@ from medier.config import Settings
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("BOT_TOKEN", "123:abc-DEF_9")
-    for name in ("ALLOWED_USER_IDS", "COOKIES_FROM_BROWSER", "LOG_LEVEL"):
+    for name in ("ALLOWED_USER_IDS", "COOKIES_FROM_BROWSER", "LOG_LEVEL", "LOG_FILE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -52,3 +55,76 @@ def test_startup_error_does_not_echo_token(monkeypatch):
     message = str(exc.value)
     assert "BOT_TOKEN" in message and "@BotFather" in message
     assert "SECRET" not in message
+
+
+class Stderr(io.StringIO):
+    def __init__(self, tty: bool):
+        super().__init__()
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+@pytest.fixture
+def configure(monkeypatch):
+    """configure(log_file, tty) -> the fake stderr, with the real root logger restored afterwards."""
+    root = logging.getLogger()
+    saved, level = root.handlers[:], root.level
+
+    def apply(log_file, tty=False):
+        stderr = Stderr(tty)
+        monkeypatch.setattr("sys.stderr", stderr)
+        for handler in root.handlers[:]:
+            root.removeHandler(handler)
+        medier.configure_logging(Settings(_env_file=None, log_file=log_file))
+        return stderr
+
+    yield apply
+    for handler in root.handlers[:]:
+        root.removeHandler(handler)
+        handler.close()
+    root.handlers[:] = saved
+    root.setLevel(level)
+
+
+def test_log_rotates_and_redacts_urls_tokens_and_cookies(configure, tmp_path):
+    path = tmp_path / "logs" / "medier.log"
+    stderr = configure(path)
+    (handler,) = logging.getLogger().handlers
+    handler.maxBytes = 300
+    for index in range(20):
+        logging.getLogger("other.library").warning(
+            "request %s https://cdn/item?secret=abc 123:abc-DEF_9 Cookie: sessionid=hidden", index
+        )
+    assert "request 19" in path.read_text()
+    files = list(path.parent.iterdir())
+    assert len(files) == handler.backupCount + 1
+    for file in files:
+        text = file.read_text()
+        assert "secret" not in text and "abc-DEF" not in text and "hidden" not in text
+        assert "<url> <token> Cookie: <redacted>" in text
+    assert not stderr.getvalue(), "a redirected stderr is never rotated, so it must not get a copy"
+
+
+def test_traceback_is_redacted(configure, tmp_path):
+    path = tmp_path / "medier.log"
+    configure(path)
+    try:
+        raise RuntimeError("failed at https://cdn/x?sig=hidden with 123:abc-DEF_9")
+    except RuntimeError:
+        logging.exception("boom")
+    text = path.read_text()
+    assert "Traceback" in text and "hidden" not in text and "abc-DEF" not in text
+
+
+def test_terminal_also_gets_the_log(configure, tmp_path):
+    stderr = configure(tmp_path / "medier.log", tty=True)
+    logging.warning("hello https://cdn/x?sig=hidden")
+    assert "hello <url>" in stderr.getvalue() and "hello <url>" in (tmp_path / "medier.log").read_text()
+
+
+def test_unwritable_log_file_falls_back_to_stderr(configure, tmp_path):
+    stderr = configure(tmp_path)  # a folder, not a file
+    logging.warning("still logged")
+    assert "File logging unavailable" in stderr.getvalue() and "still logged" in stderr.getvalue()
