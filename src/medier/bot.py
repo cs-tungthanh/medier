@@ -2,6 +2,7 @@ import asyncio
 import logging
 import tempfile
 from collections.abc import Awaitable, Callable
+from functools import partial
 from itertools import batched, groupby
 from pathlib import Path
 
@@ -80,7 +81,8 @@ async def _send_single(message: Message, media: MediaFile, caption: str | None) 
     await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
 
 
-def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Router:
+def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
+    fetcher = fetcher or partial(download.fetch, browser=settings.cookies_from_browser)
     router = Router(name="medier")
     # Single-owner bot: private chats with an allowed user only. Everything else falls through to the
     # "ignored" router, which logs the sender and replies nothing.
