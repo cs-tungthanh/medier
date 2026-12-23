@@ -508,3 +508,12 @@ def test_unreadable_browser_cookies(monkeypatch, tmp_path, path):
     monkeypatch.setattr(download, "_gallery_post", refused)
     with pytest.raises(DownloadFailed, match="couldn't read an Instagram login from the browser"):
         _fetch("https://instagram.com" + path, tmp_path, "nosuchbrowser")
+
+
+def test_large_video_offers_direct_link(monkeypatch, tmp_path):
+    monkeypatch.setattr(download, "MAX_UPLOAD_BYTES", 5)
+    monkeypatch.setattr(download, "probe", lambda path: (720, 1280, 800))
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"oversized")
+    with pytest.raises(TooLarge, match="https://cdn/clip.mp4"):
+        _downloaded_video({"requested_downloads": [{"filepath": str(path), "url": "https://cdn/clip.mp4"}]})

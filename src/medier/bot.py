@@ -60,7 +60,8 @@ async def send_post(message: Message, post: Post) -> None:
                 await message.bot(message.reply_media_group(media=items), request_timeout=UPLOAD_TIMEOUT)
             caption = None
     if post.skipped:
-        await message.reply("\n".join(post.skipped))
+        for note in post.skipped:
+            await message.reply(note)
 
 
 async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:
@@ -98,8 +99,11 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     post = await fetcher(link.url, Path(workdir))
                     await send_post(message, post)
         except DownloadFailed as exc:
-            log.info("download failed platform=%s: %s", link.platform, exc)
-            await status.edit_text(f"❌ {exc}")
+            log.info("download failed platform=%s: %s", link.platform, redact(str(exc)))
+            notes = str(exc).splitlines()
+            await status.edit_text(f"❌ {notes[0]}")
+            for note in notes[1:]:
+                await message.reply(note)
             return
         except Exception as exc:
             # Exception text and tracebacks can include URLs; keep the INFO+ log free of them.
@@ -145,8 +149,8 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     # Only slideshows raise this here. The reason can name other media or sites, so it is not echoed.
                     log.info("slideshow download failed platform=%s: %s", link.platform, redact(str(exc)))
                     await message.reply("Couldn't download that TikTok slideshow. Please try again.")
-                except VideoTooLarge:
-                    await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
+                except VideoTooLarge as exc:
+                    await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.{exc}")
                 except Exception as exc:
                     # Extractors can raise anything when a site changes. Log the type only: the text can include URLs.
                     kind = "slideshow" if slideshow else "video"

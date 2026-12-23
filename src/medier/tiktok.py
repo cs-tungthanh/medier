@@ -9,6 +9,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.extractor.tiktok import TikTokVMIE
 from yt_dlp.utils import DownloadError
 
+from medier.compress import SOURCE_LIMIT
 from medier.video import VideoError
 
 # Prefer a clean copy with the post's own audio. TikTok's standalone music
@@ -37,11 +38,12 @@ def clean_url(url: str) -> str:
     return parts._replace(scheme="https", netloc=host, query="", fragment="").geturl()
 
 
-def download_tiktok(url: str, folder: Path) -> Path:
+def download_tiktok(url: str, folder: Path) -> tuple[Path, str | None]:
     url = clean_url(url)
     options = {
         "allowed_extractors": [r"tiktok", r"vm\.tiktok"],
         "format": FORMAT,
+        "max_filesize": SOURCE_LIMIT,
         "format_sort": ["vcodec:h264"],
         "logger": quiet_logger,
         "noplaylist": True,
@@ -60,7 +62,8 @@ def download_tiktok(url: str, folder: Path) -> Path:
                 r"/(?:@[\w.-]*|share)/photo/\d+/?", urlsplit(url).path
             ):
                 raise Slideshow(url)
-            downloader.extract_info(url, download=True)
+            info = downloader.extract_info(url, download=True)
     except DownloadError:
         raise VideoError("TikTok could not provide a downloadable video") from None
-    return folder / "source.mp4"
+    selected = (info.get("requested_downloads") or [info])[0]
+    return folder / "source.mp4", selected.get("url")

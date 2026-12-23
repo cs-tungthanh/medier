@@ -499,3 +499,14 @@ async def test_failed_slideshow_download_is_logged_and_not_called_a_video(send, 
     assert "video" not in reply
     assert "public" not in reply
     assert "slideshow download failed platform=tiktok: Couldn't find any photo" in caplog.text
+
+
+async def test_oversized_tiktok_offers_link_without_logging_it(send, monkeypatch, caplog):
+    def skipped(url, folder):
+        return folder / "source.mp4", "https://cdn/clip.mp4?secret=token"
+
+    monkeypatch.setattr("medier.bot.download_tiktok", skipped)
+    caplog.set_level(logging.INFO)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert "https://cdn/clip.mp4?secret=token" in reply
+    assert "secret" not in caplog.text

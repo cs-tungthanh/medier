@@ -48,7 +48,7 @@ def _is_h264(path: Path) -> bool:
     return probe.stdout.strip() == "h264"
 
 
-def download_facebook(url: str, folder: Path) -> Path:
+def download_facebook(url: str, folder: Path) -> tuple[Path, str | None]:
     options = {
         "allowed_extractors": [r"facebook", r"facebook:reel"],
         # Both are complete files with the reel's audio, but yt-dlp doesn't know their codecs. HD can be
@@ -83,5 +83,5 @@ def download_facebook(url: str, folder: Path) -> Path:
         raise VideoTooLarge
     for path in copies:
         if _is_h264(path):
-            return path
+            return path, None
     raise VideoError("Facebook offers no H.264 copy of this reel")

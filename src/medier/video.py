@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 
 from aiogram.types import FSInputFile, Message
 
-TELEGRAM_VIDEO_LIMIT = 50 * 1024 * 1024
+from medier.compress import UPLOAD_LIMIT, direct_link, fit_video
+
+TELEGRAM_VIDEO_LIMIT = UPLOAD_LIMIT
 
 
 class VideoError(Exception):
@@ -22,8 +24,10 @@ class VideoTooLarge(VideoError):
     """The prepared video exceeds the hosted Telegram upload limit."""
 
 
-def _prepare_video(download: Callable[[str, Path], Path], url: str, folder: Path) -> dict[str, int]:
-    source = download(url, folder)
+def _prepare_video(download: Callable[[str, Path], tuple[Path, str | None]], url: str, folder: Path) -> dict[str, int]:
+    source, url = download(url, folder)
+    if not source.is_file() and url:
+        raise VideoTooLarge(direct_link(url))
     if not source.is_file():
         raise VideoError("The download did not produce a video")
 
@@ -88,16 +92,24 @@ def _prepare_video(download: Callable[[str, Path], Path], url: str, folder: Path
         )
         metadata = json.loads(probe.stdout)
         stream = metadata["streams"][0]
+        duration = math.ceil(float(metadata["format"]["duration"]))
+        fitted = fit_video(video, duration, TELEGRAM_VIDEO_LIMIT)
+        if not fitted:
+            raise VideoTooLarge(direct_link(url))
+        if fitted != video:
+            fitted.replace(video)
         return {
             "width": stream["width"],
             "height": stream["height"],
-            "duration": math.ceil(float(metadata["format"]["duration"])),
+            "duration": duration,
         }
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, OverflowError):
         raise VideoError("Could not prepare the video for Telegram") from None
 
 
-async def download_and_send_video(message: Message, url: str, download: Callable[[str, Path], Path]) -> None:
+async def download_and_send_video(
+    message: Message, url: str, download: Callable[[str, Path], tuple[Path, str | None]]
+) -> None:
     with TemporaryDirectory(prefix="medier-") as directory:
         folder = Path(directory)
         worker = asyncio.create_task(asyncio.to_thread(_prepare_video, download, url, folder))
