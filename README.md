@@ -48,6 +48,14 @@ make service-uninstall                         # stop and disable login startup
 Uninstalling keeps the logs and `.env`. Run it before moving the checkout or using
 `make start` again. Reinstall from the new location if you move the checkout.
 
+## Media cache
+
+A link sent before is answered with the Telegram file IDs from the first delivery,
+without downloading. The IDs and captions are stored in `~/.medier/media.sqlite`
+(set `CACHE_PATH` to move it), never the media itself. Only complete deliveries are
+saved: a post with a skipped item or a direct-link reply is downloaded again.
+Delete the file to clear the cache, for example to pick up an edited post.
+
 ## Updating downloaders
 
 Run `make update-extractors` when a site changes or as part of regular maintenance.

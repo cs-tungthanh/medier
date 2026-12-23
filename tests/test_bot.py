@@ -10,15 +10,26 @@ from types import SimpleNamespace
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramNetworkError
-from aiogram.methods import DeleteMessage, SendMediaGroup, SendMessage, SendPhoto, SendVideo, TelegramMethod
-from aiogram.types import Chat, Message, MessageEntity, Update, User
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.methods import (
+    DeleteMessage,
+    SendAnimation,
+    SendDocument,
+    SendMediaGroup,
+    SendMessage,
+    SendPhoto,
+    SendVideo,
+    TelegramMethod,
+)
+from aiogram.types import Animation, Chat, Document, Message, MessageEntity, PhotoSize, Update, User, Video
 
 from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
+from medier.cache import cache_key
 from medier.compress import direct_link
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
 from medier.facebook import download_facebook
+from medier.links import classify
 from medier.tiktok import Slideshow
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
@@ -35,6 +46,7 @@ class RecordingSession(BaseSession):
         self.sent: list[TelegramMethod] = []
         self.timeouts: list[tuple[str, int | None]] = []
         self.failing: tuple[type[TelegramMethod], ...] = ()
+        self.silent = False
 
     async def make_request(self, bot, method, timeout=None):
         self.sent.append(method)
@@ -45,11 +57,36 @@ class RecordingSession(BaseSession):
             return True
         if isinstance(method, SendVideo):
             # Files must still exist when they are uploaded (cleanup happens afterwards).
-            assert method.video.path.is_file()
+            if not isinstance(method.video, str):
+                assert method.video.path.is_file()
             if method.thumbnail is not None:
                 assert method.thumbnail.path.is_file()
         text = getattr(method, "text", None) or getattr(method, "caption", None)
         reply = Message(message_id=2, date=datetime.now(), chat=Chat(id=method.chat_id, type="private"), text=text)
+        size = dict(width=720, height=1280)
+        if isinstance(method, SendVideo | SendAnimation):
+            fields = dict(file_id="video-id", file_unique_id="unique", duration=3, **size)
+            if self.silent or isinstance(method, SendAnimation):
+                # Telegram turns a video without sound into an animation, and also reports it as a document.
+                media = {"animation": Animation(**fields), "document": Document(**fields)}
+            else:
+                media = {"video": Video(**fields)}
+            return reply.model_copy(update=dict(**media, caption=method.caption))
+        if isinstance(method, SendPhoto):
+            photo = [PhotoSize(file_id="photo-id", file_unique_id="unique", **size)]
+            return reply.model_copy(update={"photo": photo, "caption": method.caption})
+        if isinstance(method, SendDocument):
+            document = Document(file_id="document-id", file_unique_id="unique")
+            return reply.model_copy(update={"document": document, "caption": method.caption})
+        if isinstance(method, SendMediaGroup):
+            result = []
+            for i, item in enumerate(method.media):
+                fields = dict(file_id=f"file-{i}", file_unique_id=f"id-{i}", width=720, height=1280)
+                media = (
+                    {"photo": [PhotoSize(**fields)]} if item.type == "photo" else {"video": Video(**fields, duration=5)}
+                )
+                result.append(reply.model_copy(update=dict(**media, caption=item.caption)))
+            return result
         return reply.as_(bot)  # real responses are bound to the bot, so reply.edit_text() works
 
     async def stream_content(self, *args, **kwargs):
@@ -57,6 +94,13 @@ class RecordingSession(BaseSession):
 
     async def close(self):
         pass
+
+
+@pytest.fixture(autouse=True)
+def cache_path(monkeypatch, tmp_path):
+    path = tmp_path / "cache.sqlite"
+    monkeypatch.setenv("CACHE_PATH", str(path))
+    return path
 
 
 @pytest.fixture
@@ -588,3 +632,221 @@ async def test_each_link_gets_its_own_message_when_every_item_fails(make_bot):
     replies = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert replies[1].text == f"❌ {notes[0]}"
     assert replies[2:] == notes[1:]
+
+
+async def test_cached_album_survives_restart_without_download(make_bot):
+    async def fetcher(url, folder):
+        return Post([MediaFile(folder / "a.jpg", Kind.PHOTO), MediaFile(folder / "b.mp4", Kind.VIDEO)], "ab", "trip")
+
+    await make_bot(fetcher=fetcher)(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    variant = "https://instagram.com/p/Cxyz?igsh=different"
+    (album,) = await make_bot()(OWNER, variant, _url(variant))
+    assert [item.media for item in album.media] == ["file-0", "file-1"]
+    assert album.media[0].caption == "@ab\n\ntrip"
+
+
+async def test_stale_file_id_refreshes_and_partial_posts_are_never_cached(make_bot, monkeypatch):
+    attempts = []
+
+    async def fetcher(url, folder):
+        attempts.append(url)
+        path = folder / "v.mp4"
+        path.touch()
+        skipped = ("Item skipped",) if len(attempts) == 1 else ()
+        return Post([MediaFile(path, Kind.VIDEO)], skipped=skipped)
+
+    send = make_bot(fetcher=fetcher)
+    for _ in range(2):
+        await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert len(attempts) == 2
+    (cached,) = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert cached.video == "video-id"
+    original = send.session.make_request
+
+    async def reject_cached(bot, method, timeout=None):
+        if isinstance(method, SendVideo) and isinstance(method.video, str):
+            raise TelegramBadRequest(method=method, message="wrong file identifier")
+        return await original(bot, method, timeout)
+
+    monkeypatch.setattr(send.session, "make_request", reject_cached)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert len(attempts) == 3
+
+
+def test_cache_keys_isolate_chats_and_platforms():
+    link = classify("https://instagram.com/p/123/")
+    key = cache_key(link, 1, 2)
+    assert key and key != cache_key(link, 1, 3)
+    assert key != cache_key(link, 2, 2)
+    assert key != cache_key(classify("https://tiktok.com/@ab/photo/123"), 1, 2)
+    assert cache_key(classify("https://instagram.com/ab/"), 1, 2) is None
+    assert "ZMabc" not in cache_key(classify(TIKTOK), 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("https://www.instagram.com/reel/Cxyz/", "https://instagram.com/ab/p/Cxyz?igsh=1"),
+        ("https://www.tiktok.com/@user/photo/123", "https://www.tiktok.com/@/photo/123"),
+        ("https://www.facebook.com/reel/123", "https://m.facebook.com/reels/123/?mibextid=x"),
+    ],
+)
+def test_spellings_of_one_post_share_a_cache_key(first, second):
+    assert cache_key(classify(first), 1, 2) == cache_key(classify(second), 1, 2) is not None
+
+
+@pytest.mark.parametrize("kind", ["r", "v"])
+def test_facebook_share_link_is_cached_without_its_token(kind):
+    key = cache_key(classify(f"https://www.facebook.com/share/{kind}/AbC-123/"), 1, 2)
+    assert key and "AbC-123" not in key
+
+
+def _prepare(_download, _url, folder):
+    (folder / "video.mp4").write_bytes(b"mp4")
+    return {"width": 160, "height": 320, "duration": 1}
+
+
+def _unexpected(*_args):
+    raise AssertionError("unexpected download")
+
+
+@pytest.mark.parametrize("link", [TIKTOK, FACEBOOK])
+async def test_cached_video_is_resent_without_download(make_bot, monkeypatch, link):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    await make_bot()(OWNER, link, _url(link))
+    monkeypatch.setattr("medier.video._prepare_video", _unexpected)
+    send = make_bot()
+    (video,) = await send(OWNER, link, _url(link))
+    assert video.video == "video-id"
+    assert send.session.timeouts == [("SendVideo", 300)]
+
+
+async def test_cached_silent_video_is_resent_as_animation(make_bot, monkeypatch):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    send = make_bot()
+    send.session.silent = True
+    await send(OWNER, TIKTOK, _url(TIKTOK))
+    monkeypatch.setattr("medier.video._prepare_video", _unexpected)
+    for _ in range(2):
+        (animation,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+        assert isinstance(animation, SendAnimation)
+        assert animation.animation == "video-id"
+
+
+async def test_cached_slideshow_replays_every_album(make_bot, monkeypatch):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    async def fetch_slides(_url, workdir):
+        files = []
+        for i in range(11):
+            path = workdir / f"{i}.jpg"
+            path.write_bytes(b"jpeg")
+            files.append(MediaFile(path, Kind.PHOTO))
+        return Post(files, "user", "trip")
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.fetch_slides", fetch_slides)
+    await make_bot()(OWNER, TIKTOK, _url(TIKTOK))
+    monkeypatch.setattr("medier.bot.download_tiktok", _unexpected)
+    album, single = await make_bot()(OWNER, TIKTOK, _url(TIKTOK))
+    assert [item.media for item in album.media] == [f"file-{i}" for i in range(10)]
+    assert album.media[0].caption == "@user\n\ntrip"
+    assert (single.photo, single.caption) == ("photo-id", None)
+
+
+async def test_converted_video_is_cached(make_bot, monkeypatch, cache_path):
+    async def fetcher(url, workdir):
+        video = workdir / "1.compressed.mp4"
+        video.write_bytes(b"fitted")
+        return Post([MediaFile(video, Kind.VIDEO, 720, 1280, 15)])
+
+    await make_bot(fetcher=fetcher)(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    (video,) = await make_bot()(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert video.video == "video-id"
+    assert b"fitted" not in cache_path.read_bytes()
+
+
+async def test_direct_link_reply_is_not_cached(make_bot, monkeypatch):
+    calls = []
+
+    def too_large(_download, url, _folder):
+        calls.append(url)
+        raise VideoTooLarge(direct_link("https://cdn/clip.mp4"))
+
+    monkeypatch.setattr("medier.video._prepare_video", too_large)
+    send = make_bot()
+    for _ in range(2):
+        (reply,) = await send(OWNER, FACEBOOK, _url(FACEBOOK))
+        assert "https://cdn/clip.mp4" in reply
+    assert len(calls) == 2
+
+
+async def test_album_that_failed_midway_is_not_cached(make_bot):
+    calls = []
+
+    async def fetcher(url, workdir):
+        calls.append(url)
+        files = []
+        for i in range(11):
+            path = workdir / f"{i}.jpg"
+            path.write_bytes(b"jpeg")
+            files.append(MediaFile(path, Kind.PHOTO))
+        return Post(files)
+
+    send = make_bot(fetcher=fetcher)
+    send.session.failing = (SendPhoto,)  # the second batch
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    send.session.failing = ()
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert len(calls) == 2
+
+
+async def test_cached_send_failure_is_reported_and_keeps_the_entry(make_bot, monkeypatch, caplog):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    send = make_bot()
+    await send(OWNER, TIKTOK, _url(TIKTOK))
+    monkeypatch.setattr("medier.video._prepare_video", _unexpected)
+    send.session.failing = (SendVideo,)
+    replies = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert replies[-1] == "I couldn't send that post. Please try again."
+    assert "cached delivery failed platform=tiktok error=TelegramNetworkError" in caplog.text
+    send.session.failing = ()
+    (video,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert video.video == "video-id"
+
+
+async def test_partly_expired_album_asks_for_the_link_again(make_bot, monkeypatch):
+    calls = []
+
+    async def fetcher(url, workdir):
+        calls.append(url)
+        files = []
+        for i in range(11):
+            path = workdir / f"{i}.jpg"
+            path.write_bytes(b"jpeg")
+            files.append(MediaFile(path, Kind.PHOTO))
+        return Post(files)
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    original = send.session.make_request
+
+    async def reject_second_batch(bot, method, timeout=None):
+        if isinstance(method, SendPhoto) and isinstance(method.photo, str):
+            raise TelegramBadRequest(method=method, message="wrong file identifier")
+        return await original(bot, method, timeout)
+
+    monkeypatch.setattr(send.session, "make_request", reject_second_batch)
+    replies = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert replies[-1] == "Part of this album expired. Send the link again to refresh it."
+    assert len(calls) == 1
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert len(calls) == 2
+
+
+async def test_unusable_cache_does_not_block_delivery(make_bot, monkeypatch, cache_path):
+    cache_path.mkdir()  # SQLite cannot open a directory
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    (video,) = await make_bot()(OWNER, TIKTOK, _url(TIKTOK))
+    assert isinstance(video, SendVideo)

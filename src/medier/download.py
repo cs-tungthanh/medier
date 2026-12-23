@@ -42,11 +42,12 @@ class Kind(StrEnum):
     VIDEO = "video"
     PHOTO = "photo"
     DOCUMENT = "document"  # sent as a file: a photo beyond sendPhoto's limits
+    ANIMATION = "animation"  # a cached video without sound, which Telegram stores as an animation
 
 
 @dataclass(frozen=True)
 class MediaFile:
-    path: Path
+    path: Path | str  # local upload or Telegram file_id
     kind: Kind
     width: int | None = None
     height: int | None = None
