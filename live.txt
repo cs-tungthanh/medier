@@ -1,0 +1,87 @@
+2026-12-23 20:53:59,385 INFO medier.bot: started as @medier_bot, allowed users: [redacted]
+2026-12-23 20:53:59,386 INFO aiogram.dispatcher: Start polling
+2026-12-23 20:53:59,605 INFO aiogram.dispatcher: Run polling for bot @medier_bot id=[redacted] - 'medier'
+2026-12-23 20:54:23,262 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:54:23,265 INFO evidence: SQLite cache MISS
+2026-12-23 20:54:23,266 INFO evidence: TikTok extraction started
+2026-12-23 20:54:23,301 INFO evidence: _gallery_post browser_retry=False
+2026-12-23 20:55:01,717 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:55:01,724 INFO evidence: SQLite cache MISS
+2026-12-23 20:55:01,725 INFO evidence: TikTok extraction started
+2026-12-23 20:55:05,731 INFO evidence: fit_video source_bytes=5076756 limit=52428800 output_bytes=5076756
+2026-12-23 20:55:30,876 WARNING medier.bot: video delivery failed platform=tiktok error=TelegramNetworkError
+2026-12-23 20:55:32,237 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:55:32,238 INFO aiogram.event: Update id=[redacted] is handled. Duration 68975 ms by bot id=[redacted]
+2026-12-23 20:55:38,458 INFO medier.bot: request platform=instagram user=[redacted]
+2026-12-23 20:55:38,461 INFO evidence: SQLite cache MISS
+2026-12-23 20:55:38,984 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:55:38,985 INFO evidence: _fetch_ytdlp browser_retry=False
+2026-12-23 20:55:43,437 INFO evidence: fit_video source_bytes=39753 limit=52428800 output_bytes=39753
+2026-12-23 20:55:44,346 INFO evidence: fit_video source_bytes=2524830 limit=52428800 output_bytes=2524830
+2026-12-23 20:55:45,964 INFO evidence: fit_video source_bytes=960393 limit=52428800 output_bytes=960393
+2026-12-23 20:55:59,353 INFO medier.bot: request platform=instagram user=[redacted]
+2026-12-23 20:55:59,355 INFO evidence: SQLite cache MISS
+2026-12-23 20:56:00,243 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:56:05,878 WARNING medier.bot: video delivery failed platform=tiktok error=TelegramNetworkError
+2026-12-23 20:56:05,881 INFO evidence: _fetch_ytdlp browser_retry=False
+2026-12-23 20:56:07,340 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:56:07,341 INFO aiogram.event: Update id=[redacted] is handled. Duration 65621 ms by bot id=[redacted]
+2026-12-23 20:56:11,525 INFO evidence: fit_video source_bytes=1949801 limit=52428800 output_bytes=1949801
+2026-12-23 20:56:46,877 ERROR medier.bot: unexpected error platform=instagram: TelegramNetworkError: HTTP Client says - Request timeout error
+2026-12-23 20:56:51,063 INFO medier.bot: request platform=instagram user=[redacted]
+2026-12-23 20:56:51,065 INFO evidence: SQLite cache MISS
+2026-12-23 20:56:58,290 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:56:58,292 INFO evidence: _fetch_ytdlp browser_retry=False
+2026-12-23 20:57:03,293 INFO medier.download: yt-dlp: ERROR: [Instagram] DoesNotEx1s: Instagram sent an empty media response ...
+2026-12-23 20:57:03,295 INFO evidence: _gallery_post browser_retry=True
+2026-12-23 20:57:05,343 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:57:05,347 INFO evidence: SQLite cache MISS
+2026-12-23 20:57:05,934 INFO evidence: Telegram EditMessageText OK count=1 types=text
+2026-12-23 20:57:05,935 INFO aiogram.event: Update id=[redacted] is handled. Duration 87477 ms by bot id=[redacted]
+2026-12-23 20:57:06,140 INFO medier.download: gallery-dl failed: HttpError
+2026-12-23 20:57:06,140 INFO medier.download: gallery-dl requires login, trying yt-dlp with browser cookies
+2026-12-23 20:57:06,140 INFO evidence: _fetch_ytdlp browser_retry=True
+2026-12-23 20:57:06,177 INFO medier.download: yt-dlp: ERROR: could not find chrome cookies database in "[redacted]"
+2026-12-23 20:57:06,178 INFO medier.bot: download failed platform=instagram: Couldn't download that post.
+2026-12-23 20:57:06,178 INFO evidence: TikTok extraction started
+2026-12-23 20:57:06,686 INFO evidence: Telegram EditMessageText OK count=1 types=text
+2026-12-23 20:57:06,686 INFO aiogram.event: Update id=[redacted] is handled. Duration 15625 ms by bot id=[redacted]
+2026-12-23 20:57:11,875 ERROR medier.bot: unexpected error platform=instagram: TelegramNetworkError: HTTP Client says - Request timeout error
+2026-12-23 20:57:12,740 INFO evidence: Telegram EditMessageText OK count=1 types=text
+2026-12-23 20:57:12,740 INFO aiogram.event: Update id=[redacted] is handled. Duration 73389 ms by bot id=[redacted]
+2026-12-23 20:57:43,234 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:57:43,236 INFO evidence: SQLite cache MISS
+2026-12-23 20:57:43,237 INFO evidence: TikTok extraction started
+2026-12-23 20:57:46,088 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:57:46,658 INFO evidence: fit_video source_bytes=505394 limit=52428800 output_bytes=505394
+2026-12-23 20:58:07,281 INFO evidence: Telegram SendVideo OK count=1 types=video
+2026-12-23 20:58:07,284 INFO aiogram.event: Update id=[redacted] is handled. Duration 24052 ms by bot id=[redacted]
+2026-12-23 20:58:07,285 INFO evidence: TikTok extraction started
+2026-12-23 20:58:07,292 INFO medier.bot: download failed platform=tiktok: That link isn't supported. Send a link to an individual post.
+2026-12-23 20:58:08,676 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 20:58:08,677 INFO aiogram.event: Update id=[redacted] is handled. Duration 22590 ms by bot id=[redacted]
+2026-12-23 20:58:32,404 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:58:32,405 INFO evidence: SQLite cache HIT
+2026-12-23 20:58:33,474 INFO evidence: Telegram SendVideo OK count=1 types=video
+2026-12-23 20:58:33,474 INFO aiogram.event: Update id=[redacted] is handled. Duration 1080 ms by bot id=[redacted]
+2026-12-23 20:59:44,085 INFO medier.bot: request platform=tiktok user=[redacted]
+2026-12-23 20:59:44,086 INFO evidence: SQLite cache MISS
+2026-12-23 20:59:44,087 INFO evidence: TikTok extraction started
+2026-12-23 20:59:44,095 INFO evidence: _gallery_post browser_retry=False
+2026-12-23 21:00:00,019 INFO evidence: Telegram SendMediaGroup OK count=6 types=photo,photo,photo,photo,photo,photo
+2026-12-23 21:00:00,022 INFO aiogram.event: Update id=[redacted] is handled. Duration 15939 ms by bot id=[redacted]
+2026-12-23 21:00:15,692 INFO medier.bot: request platform=instagram user=[redacted]
+2026-12-23 21:00:15,693 INFO evidence: SQLite cache MISS
+2026-12-23 21:00:16,155 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 21:00:16,155 INFO evidence: _fetch_ytdlp browser_retry=False
+2026-12-23 21:00:18,635 INFO evidence: fit_video source_bytes=1017829 limit=52428800 output_bytes=1017829
+2026-12-23 21:00:21,937 INFO evidence: Telegram SendVideo OK count=1 types=video
+2026-12-23 21:00:22,603 INFO evidence: Telegram DeleteMessage OK count=1 types=status
+2026-12-23 21:00:22,604 INFO aiogram.event: Update id=[redacted] is handled. Duration 6912 ms by bot id=[redacted]
+2026-12-23 21:00:26,848 INFO evidence: fit_video source_bytes=155600537 limit=52428800 output_bytes=46566016
+2026-12-23 21:01:26,885 WARNING medier.bot: video delivery failed platform=tiktok error=TelegramNetworkError
+2026-12-23 21:01:27,887 INFO evidence: Telegram SendMessage OK count=1 types=text
+2026-12-23 21:01:27,887 INFO aiogram.event: Update id=[redacted] is handled. Duration 262546 ms by bot id=[redacted]
+2026-12-23 21:01:35,097 WARNING aiogram.dispatcher: Received SIGTERM signal
+2026-12-23 21:01:35,097 INFO aiogram.dispatcher: Polling stopped for bot @medier_bot id=[redacted] - 'medier'
+2026-12-23 21:01:35,097 INFO aiogram.dispatcher: Polling stopped
