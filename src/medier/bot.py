@@ -17,7 +17,7 @@ from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
 from medier.facebook import download_facebook
 from medier.links import Link, Platform, links_in
-from medier.tiktok import download_tiktok
+from medier.tiktok import Slideshow, download_tiktok
 from medier.video import VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
@@ -127,7 +127,15 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
                 else:
                     name, download_video = "Facebook reel", download_facebook
                 try:
-                    await download_and_send_video(message, link.url, download_video)
+                    async with slots:
+                        try:
+                            await download_and_send_video(message, link.url, download_video)
+                        except Slideshow as slides:
+                            with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
+                                post = await download.fetch_slides(slides.url, Path(workdir))
+                                await send_post(message, post)
+                except DownloadFailed:
+                    await message.reply("Couldn't download that TikTok slideshow. Check that the post is public.")
                 except VideoTooLarge:
                     await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
                 except Exception as exc:

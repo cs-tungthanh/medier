@@ -368,3 +368,37 @@ async def test_unpaired_surrogate_in_caption(make_bot):
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert send.session.sent[1].caption == "hello!"
+
+
+@pytest.mark.parametrize("link", ["https://www.tiktok.com/@user/photo/123?tracking=1", TIKTOK])
+async def test_tiktok_slideshow(send, monkeypatch, link):
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.tiktok import TikTokVMIE
+
+    target = "https://www.tiktok.com/@user/photo/123"
+    monkeypatch.setattr(TikTokVMIE, "_request_webpage", lambda *a, **kw: SimpleNamespace(url=target))
+    urls = [f"https://cdn/{i}.jpg" for i in range(12)]
+    seen = []
+
+    def gallery(cmd, **kwargs):
+        assert cmd[-1] == target
+        meta = {"user": "user", "desc": "trip", "type": "image"}
+        return SimpleNamespace(stdout=json.dumps([[3, url, meta] for url in urls]))
+
+    def read(self, url):
+        seen.append(url)
+        return io.BytesIO(b"jpeg")
+
+    monkeypatch.setattr("medier.download.subprocess.run", gallery)
+    monkeypatch.setattr("medier.download.probe", lambda path: (320, 480, None))
+    monkeypatch.setattr(YoutubeDL, "urlopen", read)
+    albums = await send(OWNER, link, _url(link))
+    assert seen == urls
+    assert [len(batch.media) for batch in albums] == [10, 2]
+    assert albums[0].media[0].caption == "@user\n\ntrip"
+    assert albums[1].media[0].caption is None
+    assert not albums[0].media[0].media.path.exists()

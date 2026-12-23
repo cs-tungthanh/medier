@@ -1,10 +1,12 @@
 """Download a single TikTok video using yt-dlp's TikTok extractors."""
 
 import logging
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.tiktok import TikTokVMIE
 from yt_dlp.utils import DownloadError
 
 from medier.video import VideoError
@@ -16,7 +18,15 @@ FORMAT = "b[ext=mp4][format_note!*=?watermarked]/b[ext=mp4]/bv*[ext=mp4][format_
 quiet_logger = logging.Logger(__name__, level=logging.CRITICAL + 1)
 
 
-def download_tiktok(url: str, folder: Path) -> Path:
+class Slideshow(VideoError):
+    """A resolved short link points to a photo post."""
+
+    def __init__(self, url: str):
+        self.url = url
+        super().__init__("TikTok photo post")
+
+
+def clean_url(url: str) -> str:
     parts = urlsplit(url)
     host = parts.hostname
     if host in {"tiktok.com", "m.tiktok.com"}:
@@ -24,7 +34,11 @@ def download_tiktok(url: str, folder: Path) -> Path:
     if host not in {"www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"}:
         raise VideoError("Unsupported TikTok host")
     # Rebuild the URL without credentials, custom ports, or tracking parameters.
-    url = parts._replace(scheme="https", netloc=host, query="", fragment="").geturl()
+    return parts._replace(scheme="https", netloc=host, query="", fragment="").geturl()
+
+
+def download_tiktok(url: str, folder: Path) -> Path:
+    url = clean_url(url)
     options = {
         "allowed_extractors": [r"tiktok", r"vm\.tiktok"],
         "format": FORMAT,
@@ -38,6 +52,13 @@ def download_tiktok(url: str, folder: Path) -> Path:
     }
     try:
         with YoutubeDL(options) as downloader:
+            if TikTokVMIE.suitable(url):
+                redirect = downloader.extract_info(url, download=False, process=False)
+                url = clean_url(redirect["url"])
+            if urlsplit(url).hostname == "www.tiktok.com" and re.fullmatch(
+                r"/(?:@[\w.-]+|share)/photo/\d+/?", urlsplit(url).path
+            ):
+                raise Slideshow(url)
             downloader.extract_info(url, download=True)
     except DownloadError:
         raise VideoError("TikTok could not provide a downloadable video") from None

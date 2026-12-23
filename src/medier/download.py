@@ -209,7 +209,7 @@ def _gallery_error(error: str) -> DownloadFailed:
     return DownloadFailed(_explain(error))
 
 
-def _gallery_post(url: str, workdir: Path) -> Post:
+def _gallery_post(url: str, workdir: Path, *, slideshow: bool = False) -> Post:
     # Isolate gallery-dl's global config between workers. Request direct MP4s with audio.
     try:
         result = subprocess.run(
@@ -224,6 +224,10 @@ def _gallery_post(url: str, workdir: Path) -> Post:
                 # Include audio in the manifest because gallery-dl counts it even when hidden.
                 "-o",
                 "extractor.instagram.audio=true",
+                "-o",
+                "extractor.tiktok.audio=false",
+                "-o",
+                "extractor.tiktok.videos=false",
                 url,
             ],
             capture_output=True,
@@ -249,7 +253,12 @@ def _gallery_post(url: str, workdir: Path) -> Post:
     if not entries:
         raise DownloadFailed("Couldn't find any photo or video in that post.")
     metadata = entries[0][2]
-    if len(entries) != metadata["count"]:
+    if slideshow:
+        entries = [entry for entry in entries if entry[2].get("type") == "image"]
+        if not entries:
+            raise DownloadFailed("Couldn't find any photos in that slideshow.")
+        metadata = entries[0][2]
+    elif len(entries) != metadata["count"]:
         raise DownloadFailed("Couldn't read the entire carousel.")
     visuals = [entry for entry in entries if not entry[2].get("audio_url")]
     if not visuals:
@@ -268,6 +277,8 @@ def _gallery_post(url: str, workdir: Path) -> Post:
                 skipped.append(f"Item {item.get('num', index)} skipped: {exc}")
     if not files:
         raise DownloadFailed("\n".join(skipped))
+    if slideshow:
+        return Post(files, metadata.get("user"), metadata.get("desc"), tuple(skipped))
     return Post(files, metadata.get("username"), metadata.get("description"), tuple(skipped))
 
 
@@ -367,13 +378,21 @@ def _explain(error: str) -> str:
     return "Couldn't download that post."
 
 
+async def fetch_slides(url: str, workdir: Path) -> Post:
+    return await _worker(_gallery_post, url, workdir, slideshow=True)
+
+
 async def fetch(url: str, workdir: Path) -> Post:
+    return await _worker(_fetch, url, workdir)
+
+
+async def _worker(function, *args, **kwargs) -> Post:
     """Download the post's media into workdir. Runs extraction in a worker thread.
 
     A thread can't be interrupted, so if this is cancelled it still waits for the worker to finish
     before re-raising: the caller must not delete workdir or free its download slot while the worker writes.
     """
-    worker = asyncio.ensure_future(asyncio.to_thread(_fetch, url, workdir))
+    worker = asyncio.ensure_future(asyncio.to_thread(function, *args, **kwargs))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
