@@ -24,3 +24,14 @@ update-extractors:
 		cp "$$env/uv.lock" uv.lock; \
 		echo "Update failed its tests; uv.lock restored." >&2; exit 1; \
 	fi
+
+.PHONY: check-link e2e-login e2e
+
+check-link:
+	uv run --locked python scripts/check_link.py
+
+e2e-login:
+	uv run --locked --group e2e python scripts/e2e.py --login
+
+e2e:
+	uv run --locked --group e2e python scripts/e2e.py

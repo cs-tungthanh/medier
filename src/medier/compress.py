@@ -76,6 +76,9 @@ def fit_video(source: Path, duration: int | None, limit: int) -> Path | None:
             capture_output=True,
         )
         if 0 < output.stat().st_size <= limit:
+            logging.getLogger(__name__).info(
+                "compressed video source_bytes=%s output_bytes=%s", source.stat().st_size, output.stat().st_size
+            )
             return output
     except (OSError, subprocess.SubprocessError) as exc:
         # The type only: the message holds local paths.
