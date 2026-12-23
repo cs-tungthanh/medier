@@ -1,0 +1,60 @@
+import os
+import plistlib
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import medier
+
+service = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/service.py"))["main"]
+
+
+@pytest.fixture
+def launchctl(tmp_path, monkeypatch):
+    checkout = tmp_path / "bot & downloads"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
+    monkeypatch.setattr(medier, "load_settings", lambda: Mock(allowed_user_ids={1}))
+    run = Mock(return_value=Mock(returncode=1))
+    monkeypatch.setattr(subprocess, "run", run)
+    return run
+
+
+def test_install_and_remove_agent(tmp_path, launchctl):
+    Path(".env").write_text("BOT_TOKEN=do-not-copy")
+    service("install")
+    plist = next((tmp_path / "Library/LaunchAgents").glob("*.plist"))
+    config = plistlib.loads(plist.read_bytes())
+    domain = f"gui/{os.getuid()}"
+    launchctl.assert_called_with(["launchctl", "bootstrap", domain, plist], check=True)
+    assert config["RunAtLoad"] and config["KeepAlive"]
+    assert config["WorkingDirectory"] == str(Path.cwd())
+    assert config["ProgramArguments"] == ["/tools/uv", "run", "--locked", "medier"]
+    assert config["EnvironmentVariables"]["PATH"].startswith("/tools:")
+    assert "do-not-copy" not in plist.read_text()
+    logs = tmp_path / "Library/Logs/medier"
+    assert logs.is_dir()
+    assert config["StandardErrorPath"] == str(logs / "stderr.log")
+    assert config["StandardOutPath"] == str(logs / "stdout.log")
+
+    launchctl.return_value.returncode = 0
+    service("uninstall")
+    launchctl.assert_called_with(["launchctl", "bootout", f"{domain}/{config['Label']}"], check=True)
+    assert not plist.exists()
+    assert Path(".env").is_file() and logs.is_dir()
+
+
+def test_refuse_existing_poller(tmp_path, launchctl):
+    Path(".env").touch()
+    launchctl.side_effect = [Mock(returncode=1), Mock(returncode=0)]
+    with pytest.raises(SystemExit, match="existing Medier"):
+        service("install")
+    assert not (tmp_path / "Library/LaunchAgents").exists()

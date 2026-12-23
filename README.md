@@ -14,3 +14,38 @@ make start
 ```
 
 Work is tracked in GitHub Issues and the project board. Commits follow Conventional Commits; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Run at login on macOS
+
+Use a permanent checkout with the steps above through `uv sync`. Set `BOT_TOKEN` and
+`ALLOWED_USER_IDS` in `.env`. The bot only answers allowlisted users in private chats.
+Keep the checkout in place and stop any copy of the bot using this token, including
+on other machines. Two pollers can cause Telegram 409 conflicts.
+
+```sh
+chmod 600 .env
+make service-install
+```
+
+The LaunchAgent starts `uv run --locked medier` now and at each login. It runs from
+this checkout so the credentials stay in `.env`. macOS restarts the bot if it exits
+and throttles rapid restarts to 30 seconds. Keep the Mac awake, online and logged in.
+On a laptop, keep the lid open and consider preventing automatic sleep on AC power
+in System Settings → Battery → Options. The display can turn off.
+
+```sh
+agent="gui/$(id -u)/com.github.cs-tungthanh.medier"
+launchctl print "$agent"                       # status
+launchctl kickstart -k "$agent"                # restart after a code or .env change
+tail -f ~/Library/Logs/medier/{stdout,stderr}.log
+```
+
+Look for `Run polling` in stderr, then send `/start` and a public Instagram or
+TikTok link from an allowed account. Keep logs private as they can include user IDs.
+
+```sh
+make service-uninstall                         # stop and disable login startup
+```
+
+Uninstalling keeps the logs and `.env`. Run it before moving the checkout or using
+`make start` again. Reinstall from the new location if you move the checkout.
