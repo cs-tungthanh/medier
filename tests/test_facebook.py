@@ -6,7 +6,7 @@ import pytest
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.facebook import FacebookIE
 from yt_dlp.networking.exceptions import TransportError
-from yt_dlp.utils import DownloadError
+from yt_dlp.utils import DownloadError, ExtractorError
 
 from medier.facebook import download_facebook
 from medier.video import VideoError, VideoTooLarge
@@ -31,7 +31,10 @@ def facebook(monkeypatch):
 
         def ffprobe(command, **_kwargs):
             with open(command[-1]) as video:
-                return SimpleNamespace(stdout=video.read() + "\n")
+                codec = video.read()
+            if codec == "unreadable":
+                raise subprocess.CalledProcessError(1, "ffprobe")
+            return SimpleNamespace(stdout=codec + "\n")
 
         monkeypatch.setattr(FacebookIE, "_real_extract", extract)
         monkeypatch.setattr(YoutubeDL, "process_info", save)
@@ -47,12 +50,20 @@ def facebook(monkeypatch):
         ({"hd": "vp9", "sd": "h264"}, "sd"),
         ({"hd": "av1", "sd": "h264"}, "sd"),
         ({"hd": None, "sd": "h264"}, "sd"),
-        ({"hd": "vp9", "sd": None}, "hd"),
+        ({"hd": "h264", "sd": None}, "hd"),
+        ({"hd": "unreadable", "sd": "h264"}, "sd"),
     ],
 )
 def test_prefers_hd_unless_iphones_cannot_play_it(facebook, tmp_path, codecs, expected):
     facebook(**codecs)
     assert download_facebook(REEL, tmp_path) == tmp_path / f"{expected}.mp4"
+
+
+@pytest.mark.parametrize("skipped", [set(), {"sd"}])
+def test_fails_when_no_copy_plays_on_iphones(facebook, tmp_path, skipped):
+    facebook(hd="vp9", sd="h264" if skipped else None, skipped=skipped)
+    with pytest.raises(VideoError, match="no H.264"):
+        download_facebook(REEL, tmp_path)
 
 
 def test_uses_sd_when_hd_is_over_the_limit(facebook, tmp_path):
@@ -128,3 +139,11 @@ def test_errors_do_not_carry_urls(monkeypatch, tmp_path):
         with pytest.raises(VideoError) as caught:
             download_facebook(url, tmp_path)
         assert "example.com" not in str(caught.value)
+
+
+def test_ytdlp_prints_no_urls(monkeypatch, tmp_path, capsys, caplog):
+    monkeypatch.setattr(FacebookIE, "_real_extract", _raise(ExtractorError("https://example.com/?token=x")))
+    with pytest.raises(VideoError):
+        download_facebook(REEL, tmp_path)
+    output = capsys.readouterr()
+    assert "example.com" not in output.out + output.err + caplog.text

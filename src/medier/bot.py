@@ -8,7 +8,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message
 
@@ -18,7 +18,7 @@ from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
 from medier.facebook import download_facebook
 from medier.links import Link, Platform, links_in
 from medier.tiktok import download_tiktok
-from medier.video import VideoError, VideoTooLarge, download_and_send_video
+from medier.video import VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +130,8 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
                     await download_and_send_video(message, link.url, download_video)
                 except VideoTooLarge:
                     await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
-                except (VideoError, OSError, TelegramAPIError) as exc:
+                except Exception as exc:
+                    # Extractors can raise anything when a site changes. Log the type only: the text can include URLs.
                     log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
                     await message.reply(f"I couldn't send that {name}. Check that it's a public video and try again.")
             else:

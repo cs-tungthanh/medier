@@ -44,7 +44,7 @@ def _is_h264(path: Path) -> bool:
             text=True,
         )
     except (OSError, subprocess.SubprocessError):
-        raise VideoError("Could not read the downloaded reel") from None
+        return False
     return probe.stdout.strip() == "h264"
 
 
@@ -77,10 +77,11 @@ def download_facebook(url: str, folder: Path) -> Path:
     except (DownloadError, RequestError):
         raise VideoError("Facebook could not provide a downloadable reel") from None
 
-    hd, sd = folder / "hd.mp4", folder / "sd.mp4"
-    if hd.is_file() and (not sd.is_file() or _is_h264(hd)):
-        return hd
-    if sd.is_file():
-        return sd
-    # yt-dlp skips files over max_filesize without raising an error.
-    raise VideoTooLarge
+    copies = [path for path in (folder / "hd.mp4", folder / "sd.mp4") if path.is_file()]
+    if not copies:
+        # yt-dlp skips files over max_filesize without raising an error.
+        raise VideoTooLarge
+    for path in copies:
+        if _is_h264(path):
+            return path
+    raise VideoError("Facebook offers no H.264 copy of this reel")

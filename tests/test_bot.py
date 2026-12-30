@@ -140,6 +140,18 @@ async def test_facebook_failure_names_the_reel(send, monkeypatch):
     assert reply == "I couldn't send that Facebook reel. Check that it's a public video and try again."
 
 
+@pytest.mark.parametrize("url", [TIKTOK, FACEBOOK])
+async def test_unexpected_video_error_gets_reply_without_leaking(send, monkeypatch, caplog, url):
+    def fail(*_args):
+        raise TypeError("https://cdn.example/x?token=SECRET")
+
+    monkeypatch.setattr("medier.video._prepare_video", fail)
+    with caplog.at_level(logging.DEBUG):
+        (reply,) = await send(OWNER, url, _url(url))
+    assert reply.startswith("I couldn't send that")
+    assert "SECRET" not in caplog.text
+
+
 async def test_oversized_tiktok_gets_limit_message_and_is_cleaned_up(send, monkeypatch):
     folders = []
 
