@@ -14,12 +14,14 @@ from aiogram.types import Chat, Message, MessageEntity, Update, User
 from medier.bot import build_ignored_router, build_router
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
+from medier.facebook import download_facebook
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
 
 OWNER = 111
 STRANGER = 999
 TIKTOK = "https://vm.tiktok.com/ZMabc/"
 INSTAGRAM = "https://www.instagram.com/reel/Cxyz/"
+FACEBOOK = "https://www.facebook.com/reel/123"
 
 
 class RecordingSession(BaseSession):
@@ -98,7 +100,7 @@ def _url(text):
 
 
 async def test_start(send):
-    assert "Instagram or TikTok" in (await send(OWNER, "/start"))[0]
+    assert "Instagram, TikTok or Facebook Reel" in (await send(OWNER, "/start"))[0]
 
 
 async def test_tiktok_sends_streaming_video_and_cleans_up(send, monkeypatch):
@@ -116,6 +118,38 @@ async def test_tiktok_sends_streaming_video_and_cleans_up(send, monkeypatch):
     assert (video.width, video.height, video.duration) == (720, 1280, 12)
     assert video.thumbnail.path.parent == video.video.path.parent
     assert not video.video.path.parent.exists()
+
+
+async def test_facebook_reel_is_sent_as_video(send, monkeypatch):
+    def prepare_video(download, url, folder):
+        assert (download, url) == (download_facebook, FACEBOOK)
+        (folder / "video.mp4").write_bytes(b"video")
+        return {"width": 720, "height": 1280, "duration": 12}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare_video)
+    (video,) = await send(OWNER, FACEBOOK, _url(FACEBOOK))
+    assert isinstance(video, SendVideo)
+
+
+async def test_facebook_failure_names_the_reel(send, monkeypatch):
+    def fail(*_args):
+        raise VideoError
+
+    monkeypatch.setattr("medier.video._prepare_video", fail)
+    (reply,) = await send(OWNER, FACEBOOK, _url(FACEBOOK))
+    assert reply == "I couldn't send that Facebook reel. Check that it's a public video and try again."
+
+
+@pytest.mark.parametrize("url", [TIKTOK, FACEBOOK])
+async def test_unexpected_video_error_gets_reply_without_leaking(send, monkeypatch, caplog, url):
+    def fail(*_args):
+        raise TypeError("https://cdn.example/x?token=SECRET")
+
+    monkeypatch.setattr("medier.video._prepare_video", fail)
+    with caplog.at_level(logging.DEBUG):
+        (reply,) = await send(OWNER, url, _url(url))
+    assert reply.startswith("I couldn't send that")
+    assert "SECRET" not in caplog.text
 
 
 async def test_oversized_tiktok_gets_limit_message_and_is_cleaned_up(send, monkeypatch):
@@ -157,7 +191,7 @@ async def test_unsupported_link(send):
 
 
 async def test_plain_text_gets_help(send):
-    assert "Instagram or TikTok" in (await send(OWNER, "hi"))[0]
+    assert "Instagram, TikTok or Facebook Reel" in (await send(OWNER, "hi"))[0]
 
 
 async def test_replies_are_per_update(send):

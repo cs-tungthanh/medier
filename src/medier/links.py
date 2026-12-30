@@ -10,6 +10,7 @@ from aiogram.types import Message
 class Platform(StrEnum):
     TIKTOK = "tiktok"
     INSTAGRAM = "instagram"
+    FACEBOOK = "facebook"
 
 
 _HOSTS = {
@@ -18,6 +19,8 @@ _HOSTS = {
     "vt.tiktok.com": Platform.TIKTOK,
     "instagram.com": Platform.INSTAGRAM,
     "instagr.am": Platform.INSTAGRAM,
+    "facebook.com": Platform.FACEBOOK,
+    "web.facebook.com": Platform.FACEBOOK,
 }
 
 
