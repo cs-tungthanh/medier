@@ -1,6 +1,6 @@
 # medier
 
-Personal Telegram bot: send it an Instagram or TikTok link, get the photos and videos back.
+Personal Telegram bot: send it an Instagram, TikTok or Facebook Reel link, get the photos and videos back.
 
 ## Setup
 

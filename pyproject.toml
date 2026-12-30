@@ -1,7 +1,7 @@
 [project]
 name = "medier"
 version = "0.1.0"
-description = "Personal Telegram bot that downloads media from Instagram and TikTok links"
+description = "Personal Telegram bot that downloads media from Instagram, TikTok and Facebook Reel links"
 authors = [
     { name = "tungthanh", email = "cs.tungthanh@gmail.com" }
 ]

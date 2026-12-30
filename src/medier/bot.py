@@ -15,13 +15,14 @@ from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message
 from medier import download
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
+from medier.facebook import download_facebook
 from medier.links import Link, Platform, links_in
 from medier.tiktok import download_tiktok
 from medier.video import VideoError, VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
-HELP = "Send me an Instagram or TikTok link and I'll send the photos and videos back."
+HELP = "Send me an Instagram, TikTok or Facebook Reel link and I'll send the photos and videos back."
 MAX_PARALLEL_DOWNLOADS = 2
 
 Fetcher = Callable[[str, Path], Awaitable[Post]]
@@ -120,16 +121,18 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
             log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
             if link.platform == Platform.INSTAGRAM:
                 await handle_instagram(message, link)
-            elif link.platform == Platform.TIKTOK:
+            elif link.platform in (Platform.TIKTOK, Platform.FACEBOOK):
+                if link.platform == Platform.TIKTOK:
+                    name, download_video = "TikTok video", download_tiktok
+                else:
+                    name, download_video = "Facebook reel", download_facebook
                 try:
-                    await download_and_send_video(message, link.url, download_tiktok)
+                    await download_and_send_video(message, link.url, download_video)
                 except VideoTooLarge:
-                    await message.reply("This TikTok video exceeds Telegram's 50 MB upload limit.")
+                    await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
                 except (VideoError, OSError, TelegramAPIError) as exc:
                     log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
-                    await message.reply(
-                        "I couldn't send that TikTok video. Check that it's a public video and try again."
-                    )
+                    await message.reply(f"I couldn't send that {name}. Check that it's a public video and try again.")
             else:
                 await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
