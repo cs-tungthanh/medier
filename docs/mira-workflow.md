@@ -80,13 +80,14 @@ Record commands, expected and actual results, and redacted output on the PR for 
 Run up to **three rounds** without asking Tung to trigger testing, review, triage or fixes.
 
 1. The **Reviewer** checks the current PR head against the ticket and evidence, then posts findings or a clean result on the PR.
-2. A **read-only Codex Triager**, separate from the Reviewer and Builder, checks each finding at that SHA against the implementation, tests and counterexamples. Return a verdict with evidence for each finding. Never edit, push, approve or merge as Triager.
-3. The **coordinator** routes each verdict immediately.
+2. A **read-only Triager** (the `triager` agent, a fresh instance each round), separate from the Reviewer and Builder, checks each finding at that SHA against the implementation, tests and counterexamples. Return a verdict with evidence for each finding. Never edit, push, approve or merge as Triager.
+3. The **coordinator** posts the Triager's verdicts on the PR, then routes each verdict immediately.
 
 | Verdict | Action |
 |---|---|
 | **Must fix** | The Builder fixes every confirmed defect, reruns the affected tests and live checks, updates the evidence and pushes the fix. |
 | **Skip or follow-up** | File or link a GitHub issue for each finding, including the reason and a link back to the PR. |
+| **Not a defect** | Record the Triager's evidence on the PR. No fix or issue is needed. |
 | **Needs you** | Ask Tung to handle a login, Keychain prompt or secret, authorize spending, or make a product or scope decision. Resume once resolved. |
 
 On every new head, repeat verification, review and triage automatically. If round three ends with a blocker or an unreviewed change, keep the PR open and ask Tung to decide whether to narrow scope or authorize further work.
