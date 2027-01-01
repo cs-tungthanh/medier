@@ -307,7 +307,12 @@ async def test_instagram_photo_is_sent_as_photo(make_bot):
 
 
 async def test_download_failure_is_shown_to_user(make_bot):
+    folders = []
+
     async def fetcher(url, workdir):
+        folders.append(workdir)
+        (workdir / "yt_dlp_left").mkdir()  # what a killed cookie reader leaves behind
+        (workdir / "yt_dlp_left" / "temporary.sqlite").write_bytes(b"cookies")
         raise DownloadFailed("That post needs a login (private or age-restricted).")
 
     send = make_bot(fetcher=fetcher)
@@ -316,6 +321,7 @@ async def test_download_failure_is_shown_to_user(make_bot):
         ("SendMessage", "⏳ Downloading…"),
         ("EditMessageText", "❌ That post needs a login (private or age-restricted)."),
     ]
+    assert not folders[0].exists()
 
 
 async def test_unexpected_error_does_not_leak_details(make_bot, caplog):

@@ -323,6 +323,8 @@ def _export_cookies(browser: str, path: Path) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         start_new_session=True,  # so the group, including a waiting `security` command, can be killed
+        # yt-dlp copies the whole cookie database here; a killed child leaves it, so keep it in the workdir
+        env={**os.environ, "TMPDIR": str(path.parent)},
     )
     try:
         _, stderr = process.communicate(timeout=COOKIE_TIMEOUT)

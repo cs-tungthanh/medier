@@ -5,6 +5,7 @@ HOME and PATH point into tmp_path, so no real cookie store or Keychain is read.
 
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -59,14 +60,29 @@ def chrome(monkeypatch, tmp_path):
 
 
 def test_unanswered_keychain_prompt_times_out(chrome, monkeypatch, tmp_path):
-    pid_file = tmp_path / "security.pid"
+    pid_file, private_tmp = tmp_path / "security.pid", tmp_path / "tmp"
+    private_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(private_tmp))
     retries = chrome(f"echo $$ > '{pid_file}'\nexec sleep 20", (".instagram.com", "sessionid", ""))
     monkeypatch.setattr(download, "COOKIE_TIMEOUT", 1.5, raising=False)
+    prompted = []
 
-    started = time.monotonic()
+    class WaitForPrompt(subprocess.Popen):
+        """Start the time limit once `security` runs, however long the child takes to import yt-dlp."""
+
+        def communicate(self, input=None, timeout=None):
+            if timeout is not None and not prompted:
+                deadline = time.monotonic() + 30
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                prompted.append(time.monotonic())
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(download.subprocess, "Popen", WaitForPrompt)
+
     with pytest.raises(DownloadFailed, match=NO_LOGIN):
         _fetch(REEL, chrome.workdir, "chrome")
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - prompted[0] < 3
     assert not retries
     # The whole process group is gone, including the command the cookie reader started.
     pid = int(pid_file.read_text())
@@ -78,6 +94,9 @@ def test_unanswered_keychain_prompt_times_out(chrome, monkeypatch, tmp_path):
         time.sleep(0.02)
     else:
         pytest.fail("security is still running")
+    # yt-dlp's copy of the cookie database stays in the request's workdir, which the bot deletes.
+    assert not list(private_tmp.iterdir())
+    assert list(chrome.workdir.glob("yt_dlp*/*.sqlite"))
 
 
 def test_denied_keychain_is_not_reported_as_private_post(chrome):
