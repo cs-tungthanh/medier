@@ -4,17 +4,20 @@ import logging
 from datetime import datetime
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import DeleteMessage, SendMessage, SendVideo, TelegramMethod
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import DeleteMessage, SendMediaGroup, SendMessage, SendPhoto, SendVideo, TelegramMethod
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from medier.bot import build_ignored_router, build_router
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
 from medier.facebook import download_facebook
+from medier.tiktok import Slideshow
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
 
 OWNER = 111
@@ -28,9 +31,14 @@ class RecordingSession(BaseSession):
     def __init__(self):
         super().__init__()
         self.sent: list[TelegramMethod] = []
+        self.timeouts: list[tuple[str, int | None]] = []
+        self.failing: tuple[type[TelegramMethod], ...] = ()
 
     async def make_request(self, bot, method, timeout=None):
         self.sent.append(method)
+        self.timeouts.append((type(method).__name__, timeout))
+        if isinstance(method, self.failing):
+            raise TelegramNetworkError(method=method, message="Request timeout error")
         if isinstance(method, DeleteMessage):
             return True
         if isinstance(method, SendVideo):
@@ -368,3 +376,94 @@ async def test_unpaired_surrogate_in_caption(make_bot):
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert send.session.sent[1].caption == "hello!"
+
+
+@pytest.mark.parametrize("link", ["https://www.tiktok.com/@user/photo/123?tracking=1", TIKTOK])
+async def test_tiktok_slideshow(send, monkeypatch, link):
+    import io
+    import json
+
+    from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.tiktok import TikTokVMIE
+
+    target = "https://www.tiktok.com/@user/photo/123"
+    monkeypatch.setattr(TikTokVMIE, "_request_webpage", lambda *a, **kw: SimpleNamespace(url=target))
+    urls = [f"https://cdn/{i}.jpg" for i in range(12)]
+    seen = []
+
+    def gallery(cmd, **kwargs):
+        assert cmd[-1] == target
+        meta = {"user": "user", "desc": "trip", "type": "image"}
+        return SimpleNamespace(stdout=json.dumps([[3, url, meta] for url in urls]))
+
+    def read(self, url):
+        seen.append(url)
+        return io.BytesIO(b"jpeg")
+
+    monkeypatch.setattr("medier.download.subprocess.run", gallery)
+    monkeypatch.setattr("medier.download.probe", lambda path: (320, 480, None))
+    monkeypatch.setattr(YoutubeDL, "urlopen", read)
+    albums = await send(OWNER, link, _url(link))
+    assert seen == urls
+    assert [len(batch.media) for batch in albums] == [10, 2]
+    assert albums[0].media[0].caption == "@user\n\ntrip"
+    assert albums[1].media[0].caption is None
+    assert not albums[0].media[0].media.path.exists()
+
+
+@pytest.mark.parametrize(("photos", "method"), [(1, SendPhoto), (2, SendMediaGroup)])
+async def test_failed_slideshow_upload_is_not_called_a_video(send, monkeypatch, photos, method):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    async def fetch_slides(_url, workdir):
+        files = []
+        for i in range(photos):
+            path = workdir / f"{i}.jpg"
+            path.write_bytes(b"jpeg")
+            files.append(MediaFile(path, Kind.PHOTO))
+        return Post(files)
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.fetch_slides", fetch_slides)
+    send.session.failing = (method,)
+    replies = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert replies[-1] == "I couldn't send that TikTok slideshow. Please try again."
+
+
+@pytest.mark.parametrize(
+    ("kinds", "method"),
+    [
+        ([Kind.PHOTO, Kind.PHOTO], "SendMediaGroup"),
+        ([Kind.PHOTO], "SendPhoto"),
+        ([Kind.VIDEO], "SendVideo"),
+        ([Kind.DOCUMENT], "SendDocument"),
+    ],
+)
+async def test_media_uploads_get_a_longer_timeout(make_bot, kinds, method):
+    async def fetcher(url, workdir):
+        files = []
+        for i, kind in enumerate(kinds):
+            path = workdir / str(i)
+            path.write_bytes(b"media")
+            files.append(MediaFile(path, kind))
+        return Post(files)
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert dict(send.session.timeouts)[method] == 300
+    assert dict(send.session.timeouts)["SendMessage"] is None  # text keeps the default
+
+
+async def test_failed_slideshow_download_is_logged_and_not_called_a_video(send, monkeypatch, caplog):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.subprocess.run", lambda *_a, **_kw: SimpleNamespace(stdout="[]"))
+    caplog.set_level(logging.INFO)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert reply.startswith("Couldn't download that TikTok slideshow")
+    assert "video" not in reply
+    assert "public" not in reply
+    assert "slideshow download failed platform=tiktok: Couldn't find any photo" in caplog.text
