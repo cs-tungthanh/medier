@@ -58,3 +58,23 @@ def test_refuse_existing_poller(tmp_path, launchctl):
     with pytest.raises(SystemExit, match="existing Medier"):
         service("install")
     assert not (tmp_path / "Library/LaunchAgents").exists()
+
+
+@pytest.mark.parametrize(
+    ("loaded", "env", "allowed", "message"),
+    [
+        (True, True, {1}, "Already installed"),
+        (False, False, {1}, "Configure .env"),
+        (False, True, set(), "ALLOWED_USER_IDS"),
+    ],
+)
+def test_refuse_install(tmp_path, launchctl, monkeypatch, loaded, env, allowed, message):
+    if env:
+        Path(".env").touch()
+    monkeypatch.setattr(medier, "load_settings", lambda: Mock(allowed_user_ids=allowed))
+    # launchctl print succeeds only when loaded; pgrep exits 1 when no poller is running.
+    launchctl.side_effect = lambda args, **_: Mock(returncode=0 if loaded else 1)
+    with pytest.raises(SystemExit, match=message):
+        service("install")
+    assert not (tmp_path / "Library/LaunchAgents").exists()
+    assert all(call.args[0][1] != "bootstrap" for call in launchctl.call_args_list)

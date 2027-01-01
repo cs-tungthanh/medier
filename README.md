@@ -40,8 +40,8 @@ launchctl kickstart -k "$agent"                # restart after a code or .env ch
 tail -f ~/Library/Logs/medier/{stdout,stderr}.log
 ```
 
-Look for `Run polling` in stderr, then send `/start` and a public Instagram or
-TikTok link from an allowed account. Keep logs private as they can include user IDs.
+Look for `Run polling` in stderr, then send `/start` and a public Instagram,
+TikTok or Facebook Reel link from an allowed account. Keep logs private as they can include user IDs.
 
 ```sh
 make service-uninstall                         # stop and disable login startup
