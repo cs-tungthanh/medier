@@ -55,8 +55,9 @@ def download_tiktok(url: str, folder: Path) -> Path:
             if TikTokVMIE.suitable(url):
                 redirect = downloader.extract_info(url, download=False, process=False)
                 url = clean_url(redirect["url"])
+            # Short links to photo posts redirect to an empty username: /@/photo/<id>.
             if urlsplit(url).hostname == "www.tiktok.com" and re.fullmatch(
-                r"/(?:@[\w.-]+|share)/photo/\d+/?", urlsplit(url).path
+                r"/(?:@[\w.-]*|share)/photo/\d+/?", urlsplit(url).path
             ):
                 raise Slideshow(url)
             downloader.extract_info(url, download=True)

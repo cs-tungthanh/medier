@@ -4,7 +4,7 @@ import pytest
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.tiktok import TikTokIE, TikTokVMIE
 
-from medier.tiktok import download_tiktok
+from medier.tiktok import Slideshow, download_tiktok
 
 VIDEO_URL = "https://www.tiktok.com/@example/video/123"
 
@@ -68,3 +68,24 @@ def test_short_link_prefers_video_with_post_audio(
     monkeypatch.setattr(YoutubeDL, "process_info", save)
     path = download_tiktok(f"https://{host}/ZMabc/?tracking=example", tmp_path)
     assert path.read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("host", ["www.tiktok.com", "tiktok.com", "m.tiktok.com"])
+def test_direct_photo_link_is_a_slideshow(tmp_path, host):
+    # No network: yt-dlp has no extractor for photo posts, so they must not reach it.
+    with pytest.raises(Slideshow) as caught:
+        download_tiktok(f"https://{host}/@user.name/photo/123?is_from_webapp=1", tmp_path)
+    assert caught.value.url == "https://www.tiktok.com/@user.name/photo/123"
+
+
+@pytest.mark.parametrize("host", ["vm.tiktok.com", "vt.tiktok.com"])
+# TikTok really redirects short links to photo posts with an empty username.
+@pytest.mark.parametrize("user", ["@", "@user"])
+def test_short_link_to_photo_post_is_a_slideshow(monkeypatch, tmp_path, host, user):
+    target = f"https://www.tiktok.com/{user}/photo/123"
+    monkeypatch.setattr(
+        TikTokVMIE, "_request_webpage", lambda *_a, **_kw: SimpleNamespace(url=f"{target}?_r=1&_t=example")
+    )
+    with pytest.raises(Slideshow) as caught:
+        download_tiktok(f"https://{host}/ZMabc/", tmp_path)
+    assert caught.value.url == target

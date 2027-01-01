@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 
 HELP = "Send me an Instagram, TikTok or Facebook Reel link and I'll send the photos and videos back."
 MAX_PARALLEL_DOWNLOADS = 2
+# aiogram's default 60 s covers the whole request, too short to upload an album on a slow connection.
+UPLOAD_TIMEOUT = 300
 
 Fetcher = Callable[[str, Path], Awaitable[Post]]
 
@@ -54,7 +56,7 @@ async def send_post(message: Message, post: Post) -> None:
                 await _send_single(message, batch[0], caption)
             else:
                 items = [_album_item(item, caption if i == 0 else None) for i, item in enumerate(batch)]
-                await message.reply_media_group(media=items)
+                await message.bot(message.reply_media_group(media=items), request_timeout=UPLOAD_TIMEOUT)
             caption = None
     if post.skipped:
         await message.reply("\n".join(post.skipped))
@@ -63,7 +65,7 @@ async def send_post(message: Message, post: Post) -> None:
 async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:
     file = FSInputFile(media.path)
     if media.kind is Kind.VIDEO:
-        await message.reply_video(
+        method = message.reply_video(
             file,
             width=media.width,
             height=media.height,
@@ -72,9 +74,10 @@ async def _send_single(message: Message, media: MediaFile, caption: str | None) 
             caption=caption,
         )
     elif media.kind is Kind.PHOTO:
-        await message.reply_photo(file, caption=caption)
+        method = message.reply_photo(file, caption=caption)
     else:
-        await message.reply_document(file, caption=caption)
+        method = message.reply_document(file, caption=caption)
+    await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
 
 
 def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Router:
@@ -126,11 +129,13 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
                     name, download_video = "TikTok video", download_tiktok
                 else:
                     name, download_video = "Facebook reel", download_facebook
+                slideshow = False
                 try:
                     async with slots:
                         try:
                             await download_and_send_video(message, link.url, download_video)
                         except Slideshow as slides:
+                            slideshow = True
                             with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
                                 post = await download.fetch_slides(slides.url, Path(workdir))
                                 await send_post(message, post)
@@ -140,8 +145,14 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
                     await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
                 except Exception as exc:
                     # Extractors can raise anything when a site changes. Log the type only: the text can include URLs.
-                    log.warning("video delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
-                    await message.reply(f"I couldn't send that {name}. Check that it's a public video and try again.")
+                    kind = "slideshow" if slideshow else "video"
+                    log.warning("%s delivery failed platform=%s error=%s", kind, link.platform, type(exc).__name__)
+                    if slideshow:
+                        await message.reply("I couldn't send that TikTok slideshow. Please try again.")
+                    else:
+                        await message.reply(
+                            f"I couldn't send that {name}. Check that it's a public video and try again."
+                        )
             else:
                 await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
