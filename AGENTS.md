@@ -18,7 +18,7 @@ This repo uses a single glossary and ADR directory. See `docs/agents/domain.md`.
 - Run at most three independent Builders at once. Sequence dependent or overlapping tickets. Keep the main checkout on `main` and use a separate worktree for each ticket and review.
 - Open one issue-closing PR per ticket. Rebase onto the latest `origin/main` before review. Never push directly to `main`.
 - Build, run tests, then run live checks in the background without taking desktop focus. Attach redacted evidence to the PR. Fix failures and retest before review.
-- Run [Reviewer → independent read-only Codex Triager → Builder](docs/mira-workflow.md#review-and-merge) for up to three rounds. Fix every **Must fix** and retest automatically. File issues for **Skip or follow-up** findings.
+- Run [Reviewer → independent read-only Triager → Builder](docs/mira-workflow.md#review-and-merge) for up to three rounds. Fix every **Must fix** and retest automatically. File issues for **Skip or follow-up** findings.
 
 ### Definition of Done
 

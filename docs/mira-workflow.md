@@ -80,7 +80,7 @@ Record commands, expected and actual results, and redacted output on the PR for 
 Run up to **three rounds** without asking Tung to trigger testing, review, triage or fixes.
 
 1. The **Reviewer** checks the current PR head against the ticket and evidence, then posts findings or a clean result on the PR.
-2. A **read-only Codex Triager**, separate from the Reviewer and Builder, checks each finding at that SHA against the implementation, tests and counterexamples. Return a verdict with evidence for each finding. Never edit, push, approve or merge as Triager.
+2. A **read-only Triager** (the `triager` agent, a fresh instance each round), separate from the Reviewer and Builder, checks each finding at that SHA against the implementation, tests and counterexamples. Return a verdict with evidence for each finding. Never edit, push, approve or merge as Triager.
 3. The **coordinator** routes each verdict immediately.
 
 | Verdict | Action |
