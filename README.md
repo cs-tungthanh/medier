@@ -13,8 +13,6 @@ uv sync
 make start
 ```
 
-Work is tracked in GitHub Issues and the project board. Commits follow Conventional Commits; see [CONTRIBUTING.md](CONTRIBUTING.md).
-
 ## Run at login on macOS
 
 Use a permanent checkout with the steps above through `uv sync`. Set `BOT_TOKEN` and
@@ -49,3 +47,21 @@ make service-uninstall                         # stop and disable login startup
 
 Uninstalling keeps the logs and `.env`. Run it before moving the checkout or using
 `make start` again. Reinstall from the new location if you move the checkout.
+
+## Updating downloaders
+
+Run `make update-extractors` when a site changes or as part of regular maintenance.
+It refreshes yt-dlp and gallery-dl in `uv.lock` and runs the test suite against
+that lock in a temporary environment, leaving `.venv` alone. If the tests fail, the
+previous `uv.lock` is restored automatically. Run `make test` to check the current
+lock alone.
+
+Prefer running updates in a separate worktree, then review `git diff -- uv.lock` and
+try a public link from each site before committing. To discard an update, run
+`git restore uv.lock`, then `uv sync --locked` if `.venv` was already updated. In the
+checkout the bot runs from, the next `make test`, any `uv run` or a LaunchAgent restart
+installs the new versions, and the running bot switches to the new gallery-dl immediately.
+
+## Contributing
+
+Work is tracked in GitHub Issues and the project board. Commits follow Conventional Commits; see [CONTRIBUTING.md](CONTRIBUTING.md).
