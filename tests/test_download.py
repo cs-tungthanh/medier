@@ -105,8 +105,6 @@ def fake_ydl(monkeypatch, *, info, process=None, photo=b"jpeg-bytes", extract_er
     calls = {"process": 0, "urlopen": []}
 
     class FakeYDL:
-        cookiejar = None
-
         def __init__(self, opts):
             self.workdir = Path(opts["outtmpl"]).parent
             calls["opts"] = opts
@@ -190,7 +188,7 @@ def test_gallery_post_in_source_order(monkeypatch, tmp_path, count):
         monkeypatch,
         [[2, meta], *[[3, url, dict(meta, video_url=url if i % 2 else None)] for i, url in enumerate(urls)]],
     )
-    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
     assert calls["urlopen"] == urls
     assert (post.uploader, post.caption) == ("owner", "caption")
     assert [file.kind for file in post.files] == [Kind.VIDEO if i % 2 else Kind.PHOTO for i in range(count)]
@@ -209,7 +207,7 @@ def test_gallery_failure(monkeypatch, tmp_path, messages, error):
     fake_ydl(monkeypatch, info=None, extract_error=DownloadError("login required"))
     gallery(monkeypatch, messages)
     with pytest.raises(DownloadFailed, match=error):
-        download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+        download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
 
 
 def test_fetch_large_photo_becomes_document(monkeypatch, tmp_path):
@@ -313,7 +311,7 @@ def test_gallery_video_over_limit(monkeypatch, tmp_path):
     monkeypatch.setattr(download, "MAX_UPLOAD_BYTES", 5)
     gallery(monkeypatch, [[3, "https://cdn/v.mp4", {"count": 1, "video_url": "https://cdn/v.mp4"}]])
     with pytest.raises(TooLarge, match="video"):
-        download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+        download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
 
 
 @pytest.mark.parametrize("count", [1, 3])
@@ -340,15 +338,12 @@ gallery_dl.main()
 
     def offline(command, **kwargs):
         assert command[1:3] == ["-m", "gallery_dl"]
-        # Exercise the real extractor without reading the test runner's browser.
-        i = command.index("--cookies-from-browser")
-        del command[i : i + 2]
         result = run([command[0], "-c", f"COUNT={count}\n" + script, *command[3:]], **kwargs)
         assert json.loads(result.stdout)[0][1]["count"] == count + 1
         return result
 
     monkeypatch.setattr(download.subprocess, "run", offline)
-    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
     assert post.caption == "music"
     assert calls["urlopen"] == [f"https://cdn/{i + 1}.jpg" for i in range(count)]
 
@@ -357,7 +352,7 @@ gallery_dl.main()
 def test_gallery_routes(monkeypatch, tmp_path, path):
     calls = fake_ydl(monkeypatch, info={"entries": [PHOTO_POST]})
     gallery(monkeypatch, [[3, "https://cdn/a", {"count": 1}]], path)
-    download._gallery_post(f"https://www.instagram.com{path}", tmp_path, "firefox")
+    download._gallery_post(f"https://www.instagram.com{path}", tmp_path)
     assert calls["urlopen"] == ["https://cdn/a"]
 
 
@@ -373,7 +368,7 @@ def test_partial_carousel(monkeypatch, tmp_path):
         return FakeResponse(url.encode())
 
     monkeypatch.setattr(download.yt_dlp.YoutubeDL, "urlopen", open_item)
-    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+    post = download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
     assert [item.path.read_text() for item in post.files] == [urls[0], urls[2]]
     assert post.skipped == ("Item 2 skipped: Couldn't download the photo. Try again later.",)
 
@@ -382,14 +377,14 @@ def test_no_successful_downloads(monkeypatch, tmp_path):
     fake_ydl(monkeypatch, info=None, photo_error=TimeoutError())
     gallery(monkeypatch, [[3, f"https://cdn/{i}", {"count": 2}] for i in range(2)])
     with pytest.raises(DownloadFailed, match=r"Item 1 skipped:.*\nItem 2 skipped:"):
-        download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+        download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
 
 
 def test_gallery_deleted_post(monkeypatch, tmp_path, caplog):
     caplog.set_level(logging.INFO)
     gallery(monkeypatch, [[-1, {"error": "NotFoundError", "message": "Requested post could not be found"}]])
     with pytest.raises(DownloadFailed, match="removed"):
-        download._gallery_post("https://www.instagram.com/p/c/", tmp_path, "firefox")
+        download._gallery_post("https://www.instagram.com/p/c/", tmp_path)
     assert "NotFoundError" in caplog.text
 
 
@@ -467,26 +462,30 @@ def test_retry_reel_with_browser_only_after_login_failure(monkeypatch, tmp_path)
     class BrowserYDL(base):
         def __init__(self, options):
             super().__init__(options)
-            self.cookies = options.get("cookiesfrombrowser")
+            self.cookies = options.get("cookiefile")
 
         extract_info = extract
 
     monkeypatch.setattr(download.yt_dlp, "YoutubeDL", BrowserYDL)
+    monkeypatch.setattr(download, "_export_cookies", lambda browser, path: None)
     assert _fetch("https://instagram.com/reel/abc/", tmp_path, "firefox").files
-    assert attempts == [None, ("firefox",)]
+    assert attempts == [None, str(tmp_path / "cookies.txt")]
 
 
 def test_private_album_uses_configured_browser(monkeypatch, tmp_path):
     calls = fake_ydl(monkeypatch, info=None, extract_error=DownloadError("login required"))
 
     def manifest(command, **kwargs):
-        assert command[command.index("--cookies-from-browser") + 1] == "firefox/instagram.com"
+        assert command[command.index("--cookies") + 1] == str(tmp_path / "cookies.txt")
         assert command[-1] == "https://www.instagram.com/p/c/"
         return SimpleNamespace(stdout=json.dumps([[3, "https://cdn/a", {"count": 1}]]))
 
     monkeypatch.setattr(download.subprocess, "run", manifest)
+    exported = []
+    monkeypatch.setattr(download, "_export_cookies", lambda browser, path: exported.append(browser))
     assert _fetch("https://instagram.com/p/c/?secret", tmp_path, "firefox").files
     assert calls["urlopen"] == ["https://cdn/a"]
+    assert exported == ["firefox"]
 
 
 def test_no_browser_configured(monkeypatch, tmp_path):
@@ -494,18 +493,16 @@ def test_no_browser_configured(monkeypatch, tmp_path):
     monkeypatch.setattr(download.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected gallery"))
     with pytest.raises(DownloadFailed, match="login"):
         _fetch("https://instagram.com/p/c/", tmp_path)
-    assert "cookiesfrombrowser" not in calls["opts"]
+    assert "cookiefile" not in calls["opts"]
 
 
 @pytest.mark.parametrize("path", ["/reel/abc/", "/share/abc/"])
 def test_unreadable_browser_cookies(monkeypatch, tmp_path, path):
-    real_fetch = download._fetch_ytdlp
-
     def refused(*args, **kwargs):
         raise download.LoginRequired("refused")
 
-    # Only the cookie retry reaches the real yt-dlp. It rejects the browser name before any request.
-    monkeypatch.setattr(download, "_fetch_ytdlp", lambda *args: real_fetch(*args) if len(args) == 3 else refused())
+    # The anonymous attempt is refused; the cookie export then rejects the browser name before any request.
+    monkeypatch.setattr(download, "_fetch_ytdlp", refused)
     monkeypatch.setattr(download, "_gallery_post", refused)
-    with pytest.raises(DownloadFailed, match="needs a login, and I couldn't read the browser's cookies"):
+    with pytest.raises(DownloadFailed, match="couldn't read an Instagram login from the browser"):
         _fetch("https://instagram.com" + path, tmp_path, "nosuchbrowser")

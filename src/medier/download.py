@@ -3,8 +3,10 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -26,6 +28,9 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_SIDES = 10_000
 MAX_PHOTO_RATIO = 20
+
+# Reading browser cookies can wait on a Keychain prompt: long enough to answer it, then give up.
+COOKIE_TIMEOUT = 60
 
 # Prefer a single MP4 file Telegram can stream; otherwise merge the best MP4 video and M4A audio.
 VIDEO_FORMAT = "b[ext=mp4][vcodec!=none][acodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
@@ -209,7 +214,7 @@ def _extractor_error(error: str) -> DownloadFailed:
     return DownloadFailed(_explain(error))
 
 
-def _gallery_post(url: str, workdir: Path, browser: str | None = None, *, slideshow: bool = False) -> Post:
+def _gallery_post(url: str, workdir: Path, cookies: Path | None = None, *, slideshow: bool = False) -> Post:
     # Isolate gallery-dl's global config between workers. Request direct MP4s with audio.
     try:
         result = subprocess.run(
@@ -219,7 +224,7 @@ def _gallery_post(url: str, workdir: Path, browser: str | None = None, *, slides
                 "gallery_dl",
                 "--config-ignore",
                 "--dump-json",
-                *(["--cookies-from-browser", browser + "/instagram.com"] if browser else []),
+                *(["--cookies", str(cookies)] if cookies else []),
                 "-o",
                 "extractor.instagram.videos=merged",
                 # Include audio in the manifest because gallery-dl counts it even when hidden.
@@ -298,12 +303,39 @@ def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
         if not browser or not supported:
             raise
 
-    if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
-        try:
-            return _gallery_post(url, workdir, browser)
-        except LoginRequired:
-            log.info("gallery-dl requires login, trying yt-dlp with browser cookies")
-    return _fetch_ytdlp(url, workdir, browser)
+    cookies = workdir / "cookies.txt"
+    try:
+        _export_cookies(browser, cookies)
+        if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
+            try:
+                return _gallery_post(url, workdir, cookies)
+            except LoginRequired:
+                log.info("gallery-dl requires login, trying yt-dlp with browser cookies")
+        return _fetch_ytdlp(url, workdir, cookies)
+    finally:
+        cookies.unlink(missing_ok=True)  # don't keep the session on disk during the upload
+
+
+def _export_cookies(browser: str, path: Path) -> None:
+    """Write the browser's Instagram cookies to path, giving up after COOKIE_TIMEOUT."""
+    process = subprocess.Popen(
+        [sys.executable, "-m", "medier.cookies", browser, str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,  # so the group, including a waiting `security` command, can be killed
+    )
+    try:
+        _, stderr = process.communicate(timeout=COOKIE_TIMEOUT)
+        reason = (stderr.decode(errors="replace").strip().splitlines() or ["unknown error"])[-1]
+    except subprocess.TimeoutExpired:
+        reason = f"no answer after {COOKIE_TIMEOUT} s (unanswered Keychain prompt?)"
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+    if process.returncode:
+        log.info("reading browser cookies failed: %s", redact(reason))
+        raise DownloadFailed("That post needs a login, and I couldn't read an Instagram login from the browser.")
 
 
 def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
@@ -335,16 +367,11 @@ def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaF
     return _download_media(ydl, url, path, False)
 
 
-def _fetch_ytdlp(url: str, workdir: Path, browser: str | None = None) -> Post:
+def _fetch_ytdlp(url: str, workdir: Path, cookies: Path | None = None) -> Post:
     options = _ydl_options(workdir)
-    if browser:
-        options["cookiesfrombrowser"] = (browser,)
+    if cookies:
+        options["cookiefile"] = str(cookies)
     with yt_dlp.YoutubeDL(options) as ydl:
-        if browser:
-            try:
-                _ = ydl.cookiejar  # yt-dlp loads cookies lazily; load them now, where a failure can be explained
-            except DownloadError as exc:  # yt-dlp has already logged the reason
-                raise DownloadFailed("That post needs a login, and I couldn't read the browser's cookies.") from exc
         if _SHARE.fullmatch(urlsplit(url).path):
             url = _resolve_share(ydl, url)
         try:

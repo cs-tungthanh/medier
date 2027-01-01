@@ -107,6 +107,32 @@ def _url(text):
     return [MessageEntity(type="url", offset=start, length=len(text) - start)]
 
 
+async def test_router_passes_configured_browser_to_fetch(monkeypatch):
+    seen = []
+
+    async def fake_fetch(url, workdir, *, browser=None):
+        seen.append(browser)
+        raise DownloadFailed("stop")
+
+    monkeypatch.setattr("medier.download.fetch", fake_fetch)
+    monkeypatch.setenv("COOKIES_FROM_BROWSER", "firefox")
+    monkeypatch.setenv("BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("ALLOWED_USER_IDS", str(OWNER))
+    dp = Dispatcher()
+    # No injected fetcher: this is the wiring the real bot runs.
+    dp.include_router(build_router(Settings(_env_file=None)))
+    message = Message(
+        message_id=1,
+        date=datetime.now(),
+        chat=Chat(id=OWNER, type="private"),
+        from_user=User(id=OWNER, is_bot=False, first_name="x"),
+        text=INSTAGRAM,
+        entities=_url(INSTAGRAM),
+    )
+    await dp.feed_update(Bot("123:abc", session=RecordingSession()), Update(update_id=1, message=message))
+    assert seen == ["firefox"]
+
+
 async def test_start(send):
     assert "Instagram, TikTok or Facebook Reel" in (await send(OWNER, "/start"))[0]
 
