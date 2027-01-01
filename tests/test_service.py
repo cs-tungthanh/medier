@@ -12,6 +12,7 @@ import pytest
 import medier
 
 service = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/service.py"))["main"]
+load_settings = medier.load_settings  # the real one; the launchctl fixture replaces it
 
 
 @pytest.fixture
@@ -78,3 +79,44 @@ def test_refuse_install(tmp_path, launchctl, monkeypatch, loaded, env, allowed, 
         service("install")
     assert not (tmp_path / "Library/LaunchAgents").exists()
     assert all(call.args[0][1] != "bootstrap" for call in launchctl.call_args_list)
+
+
+def test_install_ignores_shell_settings(tmp_path, launchctl, monkeypatch):
+    Path(".env").write_text("BOT_TOKEN=1:fake")
+    monkeypatch.setattr(medier, "load_settings", load_settings)
+    monkeypatch.setenv("ALLOWED_USER_IDS", "1")
+    with pytest.raises(SystemExit, match="ALLOWED_USER_IDS"):
+        service("install")
+    assert not (tmp_path / "Library/LaunchAgents").exists()
+
+
+def test_failed_bootstrap_removes_plist(tmp_path, launchctl):
+    Path(".env").touch()
+    error = subprocess.CalledProcessError(5, "launchctl")
+
+    def run(args, **_):
+        if args[1] == "bootstrap":
+            raise error
+        return Mock(returncode=1)
+
+    launchctl.side_effect = run
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        service("install")
+    assert raised.value is error
+    assert not list((tmp_path / "Library/LaunchAgents").iterdir())
+
+
+def test_failed_bootout_still_removes_plist(tmp_path, launchctl):
+    Path(".env").touch()
+    service("install")
+    plist = next((tmp_path / "Library/LaunchAgents").glob("*.plist"))
+
+    def run(args, **_):
+        if args[1] == "bootout":
+            raise subprocess.CalledProcessError(5, "launchctl")
+        return Mock(returncode=0)
+
+    launchctl.side_effect = run
+    with pytest.raises(subprocess.CalledProcessError):
+        service("uninstall")
+    assert not plist.exists()

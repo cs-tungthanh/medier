@@ -37,9 +37,12 @@ def main(action: str) -> None:
     loaded = subprocess.run(["launchctl", "print", target], capture_output=True).returncode == 0
 
     if action == "uninstall":
-        if loaded:
-            subprocess.run(["launchctl", "bootout", target], check=True)
-        plist.unlink(missing_ok=True)
+        try:
+            if loaded:
+                subprocess.run(["launchctl", "bootout", target], check=True)
+        finally:
+            # Even if bootout fails, the agent must not load again at the next login.
+            plist.unlink(missing_ok=True)
         return
 
     if action != "install":
@@ -57,7 +60,12 @@ def main(action: str) -> None:
         raise SystemExit("Check for an existing Medier process and stop it before installing")
 
     from medier import load_settings
+    from medier.config import Settings
 
+    # The agent gets only PATH, so check what .env provides without this shell's overrides.
+    for name in list(os.environ):
+        if name.lower() in Settings.model_fields:
+            del os.environ[name]
     if not load_settings().allowed_user_ids:
         raise SystemExit("Set ALLOWED_USER_IDS in .env before installing")
     config = render(Path.cwd(), logs, uv, ffmpeg)
@@ -65,7 +73,11 @@ def main(action: str) -> None:
     logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(config)
-    subprocess.run(["launchctl", "bootstrap", domain, plist], check=True)
+    try:
+        subprocess.run(["launchctl", "bootstrap", domain, plist], check=True)
+    except subprocess.CalledProcessError:
+        plist.unlink()
+        raise
     print(f"Loaded {target}. Logs in {logs}")
 
 
