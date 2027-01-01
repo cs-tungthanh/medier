@@ -58,9 +58,9 @@ lock alone.
 
 Prefer running updates in a separate worktree, then review `git diff -- uv.lock` and
 try a public link from each site before committing. To discard an update, run
-`git restore uv.lock`. In the checkout the bot runs from, the next `make test`, any
-`uv run` or a LaunchAgent restart installs the new versions, and the running bot
-switches to the new gallery-dl immediately.
+`git restore uv.lock`, then `uv sync --locked` if `.venv` was already updated. In the
+checkout the bot runs from, the next `make test`, any `uv run` or a LaunchAgent restart
+installs the new versions, and the running bot switches to the new gallery-dl immediately.
 
 ## Contributing
 
