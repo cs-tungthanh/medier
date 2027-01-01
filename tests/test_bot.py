@@ -4,6 +4,7 @@ import logging
 from datetime import datetime
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -381,7 +382,6 @@ async def test_unpaired_surrogate_in_caption(make_bot):
 async def test_tiktok_slideshow(send, monkeypatch, link):
     import io
     import json
-    from types import SimpleNamespace
 
     from yt_dlp import YoutubeDL
     from yt_dlp.extractor.tiktok import TikTokVMIE
@@ -453,3 +453,17 @@ async def test_media_uploads_get_a_longer_timeout(make_bot, kinds, method):
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
     assert dict(send.session.timeouts)[method] == 300
     assert dict(send.session.timeouts)["SendMessage"] is None  # text keeps the default
+
+
+async def test_failed_slideshow_download_is_logged_and_not_called_a_video(send, monkeypatch, caplog):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.subprocess.run", lambda *_a, **_kw: SimpleNamespace(stdout="[]"))
+    caplog.set_level(logging.INFO)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert reply.startswith("Couldn't download that TikTok slideshow")
+    assert "video" not in reply
+    assert "public" not in reply
+    assert "slideshow download failed platform=tiktok: Couldn't find any photo" in caplog.text

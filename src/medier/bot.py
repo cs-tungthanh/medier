@@ -139,8 +139,10 @@ def build_router(settings: Settings, fetcher: Fetcher = download.fetch) -> Route
                             with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
                                 post = await download.fetch_slides(slides.url, Path(workdir))
                                 await send_post(message, post)
-                except DownloadFailed:
-                    await message.reply("Couldn't download that TikTok slideshow. Check that the post is public.")
+                except DownloadFailed as exc:
+                    # Only slideshows raise this here. The reason can name other media or sites, so it is not echoed.
+                    log.info("slideshow download failed platform=%s: %s", link.platform, redact(str(exc)))
+                    await message.reply("Couldn't download that TikTok slideshow. Please try again.")
                 except VideoTooLarge:
                     await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
                 except Exception as exc:
