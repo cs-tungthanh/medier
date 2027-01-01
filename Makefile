@@ -15,6 +15,12 @@ service-uninstall:
 test:
 	uv run --locked pytest -q
 
+# Test the upgraded lock in a throwaway environment so the checkout's .venv,
+# which a running bot uses, stays unchanged. Put the old lock back on failure.
 update-extractors:
-	uv lock --upgrade-package yt-dlp --upgrade-package gallery-dl
-	$(MAKE) test
+	@env=$$(mktemp -d) && trap 'rm -rf "$$env"' EXIT && cp uv.lock "$$env/uv.lock" && \
+	uv lock --upgrade-package yt-dlp --upgrade-package gallery-dl && \
+	if ! UV_PROJECT_ENVIRONMENT="$$env/venv" uv run --locked pytest -q; then \
+		cp "$$env/uv.lock" uv.lock; \
+		echo "Update failed its tests; uv.lock restored." >&2; exit 1; \
+	fi

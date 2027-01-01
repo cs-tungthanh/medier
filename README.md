@@ -52,12 +52,15 @@ Uninstalling keeps the logs and `.env`. Run it before moving the checkout or usi
 
 Run `make update-extractors` when a site changes or as part of regular maintenance.
 It refreshes yt-dlp and gallery-dl in `uv.lock` and runs the test suite against
-that lock. Review `git diff -- uv.lock` and try a public link from each site
-before committing an update. Run `make test` to check the current lock alone.
+that lock in a temporary environment, leaving `.venv` alone. If the tests fail, the
+previous `uv.lock` is restored automatically. Run `make test` to check the current
+lock alone.
 
-If the bot runs as a LaunchAgent from this checkout, restart it after an update with
-`launchctl kickstart -k "gui/$(id -u)/com.github.cs-tungthanh.medier"`.
-To discard an update, run `git restore uv.lock` before restarting.
+Prefer running updates in a separate worktree, then review `git diff -- uv.lock` and
+try a public link from each site before committing. To discard an update, run
+`git restore uv.lock`. In the checkout the bot runs from, the next `make test`, any
+`uv run` or a LaunchAgent restart installs the new versions, and the running bot
+switches to the new gallery-dl immediately.
 
 ## Contributing
 
