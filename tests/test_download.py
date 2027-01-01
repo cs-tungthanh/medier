@@ -105,6 +105,8 @@ def fake_ydl(monkeypatch, *, info, process=None, photo=b"jpeg-bytes", extract_er
     calls = {"process": 0, "urlopen": []}
 
     class FakeYDL:
+        cookiejar = None
+
         def __init__(self, opts):
             self.workdir = Path(opts["outtmpl"]).parent
             calls["opts"] = opts
@@ -493,3 +495,17 @@ def test_no_browser_configured(monkeypatch, tmp_path):
     with pytest.raises(DownloadFailed, match="login"):
         _fetch("https://instagram.com/p/c/", tmp_path)
     assert "cookiesfrombrowser" not in calls["opts"]
+
+
+@pytest.mark.parametrize("path", ["/reel/abc/", "/share/abc/"])
+def test_unreadable_browser_cookies(monkeypatch, tmp_path, path):
+    real_fetch = download._fetch_ytdlp
+
+    def refused(*args, **kwargs):
+        raise download.LoginRequired("refused")
+
+    # Only the cookie retry reaches the real yt-dlp. It rejects the browser name before any request.
+    monkeypatch.setattr(download, "_fetch_ytdlp", lambda *args: real_fetch(*args) if len(args) == 3 else refused())
+    monkeypatch.setattr(download, "_gallery_post", refused)
+    with pytest.raises(DownloadFailed, match="needs a login, and I couldn't read the browser's cookies"):
+        _fetch("https://instagram.com" + path, tmp_path, "nosuchbrowser")

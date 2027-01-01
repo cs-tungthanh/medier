@@ -340,6 +340,11 @@ def _fetch_ytdlp(url: str, workdir: Path, browser: str | None = None) -> Post:
     if browser:
         options["cookiesfrombrowser"] = (browser,)
     with yt_dlp.YoutubeDL(options) as ydl:
+        if browser:
+            try:
+                _ = ydl.cookiejar  # yt-dlp loads cookies lazily; load them now, where a failure can be explained
+            except DownloadError as exc:  # yt-dlp has already logged the reason
+                raise DownloadFailed("That post needs a login, and I couldn't read the browser's cookies.") from exc
         if _SHARE.fullmatch(urlsplit(url).path):
             url = _resolve_share(ydl, url)
         try:
