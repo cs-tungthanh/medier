@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import asynccontextmanager, redirect_stdout, suppress
@@ -74,16 +75,28 @@ def lock_down(home: Path) -> None:
             path.chmod(0o600)
 
 
+def env_files() -> list[Path]:
+    """This checkout's .env and the main checkout's, where the real bot runs. A worktree has none."""
+    files = [REPO / ".env"]
+    with suppress(OSError, subprocess.CalledProcessError):
+        common = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        files.append(Path(common).parent / ".env")
+    return files
+
+
 def require_test_token(token: str) -> None:
-    """Refuse the token of the bot configured for this checkout or shell."""
+    """Refuse the token of the real bot, from the shell or the .env of this or the main checkout."""
     require(re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token), "that is not a bot token")
-    configured = (os.getenv("BOT_TOKEN"), dotenv_values(REPO / ".env").get("BOT_TOKEN"))
+    configured = [os.getenv("BOT_TOKEN"), *(dotenv_values(f).get("BOT_TOKEN") for f in env_files())]
     # Compare bot ids: a regenerated token still belongs to the same bot.
-    bot_id = token.split(":")[0]
-    require(
-        all(not other or other.strip().split(":")[0] != bot_id for other in configured),
-        "use a separate test bot, not the bot in BOT_TOKEN",
-    )
+    known = {other.strip().split(":")[0] for other in configured if other and other.strip()}
+    require(known, "no BOT_TOKEN of the real bot to compare with, in the shell or the main checkout's .env")
+    require(token.split(":")[0] not in known, "use a separate test bot, not the bot in BOT_TOKEN")
 
 
 async def require_idle(bot, seconds: float = PROBE_SECONDS) -> None:
@@ -243,7 +256,25 @@ async def run(client, token: str) -> int:
 def telegram_client(home: Path, app: dict):
     from telethon import TelegramClient  # only in the e2e dependency group
 
-    return TelegramClient(str(home / "user"), app["api_id"], app["api_hash"])
+    # Updates would bring other chats' messages, and entities their names and phone numbers.
+    client = TelegramClient(str(home / "user"), app["api_id"], app["api_hash"], receive_updates=False)
+    client.session.save_entities = False
+    return client
+
+
+async def connect(client) -> None:
+    """Connect without Telethon's update loop, which fetches missed updates from every chat after a gap.
+
+    The suite's own sent message causes such a gap, even with receive_updates=False. Every connect starts
+    the loop, including the one login makes when the account lives in another data center, so replace it
+    rather than cancel it once. _update_loop is private to Telethon 1.46.0, which uv.lock pins.
+    """
+
+    async def no_updates():
+        pass
+
+    client._update_loop = no_updates
+    await client.connect()
 
 
 def ask_secrets(path: Path) -> None:
@@ -263,6 +294,7 @@ async def login(home: Path) -> int:
         ask_secrets(config)
     client = telegram_client(home, json.loads(config.read_text()))
     try:
+        await connect(client)
         # Telethon prints the account's name after signing in. The prompts use the terminal directly.
         with redirect_stdout(io.StringIO()):
             await client.start(
@@ -286,7 +318,7 @@ async def main(argv: list[str]) -> int:
     app = json.loads(config.read_text())
     client = telegram_client(home, app)
     try:
-        await client.connect()
+        await connect(client)
         return await run(client, app["bot_token"])
     finally:
         await client.disconnect()

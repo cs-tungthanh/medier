@@ -64,12 +64,11 @@ Mira only moves cards of issues it is working on.
 
 The Builder owns the ticket through review. Run live checks in the background without taking desktop focus. Never open or drive a desktop app for evidence.
 
-Build with `uv build` and run `uv run --locked pytest -q`. For live checks, use the targets from [PR #29](https://github.com/cs-tungthanh/medier/pull/29) when available on the branch.
+Build with `uv build` and run `uv run --locked pytest -q`. For live checks, use the targets described in [Live checks](live-checks.md).
 
 - Run `make check-link URL='…'` with a representative public post. Record media types and byte counts.
-- Run `make e2e` against an isolated test bot running the PR head with a fresh log and cache. Use an authorized session and a single poller per token. Record the Telegram delivery results.
-
-If the targets are absent, exercise the same paths headlessly on the ticket branch. Report any untested path explicitly.
+- Run `make e2e` from the ticket worktree. It starts its own test bot from the PR head with a fresh log and cache. Use a single poller per token. Record the Telegram delivery results.
+- `make e2e` needs a one-time `make e2e-login` that only Tung can do. Until then, report it as **Needs you** (see below) and list Telegram delivery as untested.
 
 For docs-only changes, verify the rendered instructions, links and examples. Explain which runtime checks do not apply and why.
 

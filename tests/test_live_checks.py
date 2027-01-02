@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import os
 import stat
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -49,8 +50,9 @@ def message(*, video=None, photo=None, text="", grouped_id=None, reply_to=None, 
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch, tmp_path):
     monkeypatch.setenv("E2E_HOME", str(tmp_path / "private"))
-    for name in ("BOT_TOKEN", "E2E_COOKIE_BROWSER", "E2E_COOKIE_URL"):
+    for name in ("E2E_COOKIE_BROWSER", "E2E_COOKIE_URL"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("BOT_TOKEN", "999:real-bot")
     monkeypatch.setattr(e2e, "REPO", tmp_path / "repo")
     (tmp_path / "repo").mkdir()
 
@@ -115,6 +117,7 @@ def test_private_folder_must_be_outside_checkouts(monkeypatch, tmp_path, where):
 @pytest.mark.parametrize("source", ["environment", "dotenv"])
 def test_refuses_the_configured_bot(monkeypatch, tmp_path, source):
     e2e.require_test_token(TOKEN)
+    monkeypatch.delenv("BOT_TOKEN")
     if source == "environment":
         monkeypatch.setenv("BOT_TOKEN", "111:older-secret")
     else:
@@ -295,7 +298,11 @@ async def test_login_stores_owner_only_files_and_prints_no_secrets(monkeypatch, 
         def __init__(self, home):
             self.home = home
 
+        async def connect(self):
+            self.connected = True
+
         async def start(self, phone, code_callback, password):
+            assert self.connected and self._update_loop, "connect without updates before signing in"
             (self.home / "user.session").write_text("")
             (self.home / "user.session").chmod(0o644)
             print("Signed in successfully as Private Name")
@@ -356,3 +363,167 @@ def test_check_link_fails_on_skipped_items_and_passes_no_cookies_by_default(monk
     monkeypatch.setattr(check_link, "_fetch", fetch)
     with pytest.raises(SystemExit, match="1 items skipped"):
         check_link.check(tmp_path)
+
+
+def test_refuses_when_no_real_token_is_known(monkeypatch):
+    monkeypatch.delenv("BOT_TOKEN")
+    with pytest.raises(e2e.CheckFailed, match="no BOT_TOKEN"):
+        e2e.require_test_token(TOKEN)
+
+
+def test_refuses_the_main_checkouts_bot_from_a_worktree(monkeypatch, tmp_path):
+    monkeypatch.delenv("BOT_TOKEN")
+    main = tmp_path / "main"
+    git = [
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-C",
+        str(main),
+    ]
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tmp_path / "wt")], check=True)
+    (main / ".env").write_text("BOT_TOKEN=111:real-secret\n")
+    monkeypatch.setattr(e2e, "REPO", tmp_path / "wt")
+    with pytest.raises(e2e.CheckFailed, match="separate test bot"):
+        e2e.require_test_token(TOKEN)
+    e2e.require_test_token("222:test-token")
+
+
+def user_client():
+    return SimpleNamespace(
+        get_me=AsyncMock(return_value=SimpleNamespace(id=USER, bot=False)),
+        send_message=AsyncMock(),
+        get_entity=AsyncMock(),
+    )
+
+
+async def test_run_refuses_the_real_token_before_using_it(monkeypatch):
+    monkeypatch.setenv("BOT_TOKEN", "111:real-secret")
+    monkeypatch.setattr(e2e, "Bot", lambda token: pytest.fail("the token must not be used"))
+    client = user_client()
+    with pytest.raises(e2e.CheckFailed, match="separate test bot"):
+        await e2e.run(client, TOKEN)
+    client.send_message.assert_not_called()
+
+
+async def test_login_refuses_the_real_token_before_storing_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOT_TOKEN", "111:real-secret")
+    secrets = {
+        "Telegram API ID: ": "12345",
+        "Telegram API hash: ": "0123456789abcdef0123456789abcdef",
+        "Test bot token (not your real bot): ": TOKEN,
+    }
+    monkeypatch.setattr(e2e, "getpass", secrets.__getitem__)
+    monkeypatch.setattr(e2e.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(e2e, "telegram_client", lambda *args: pytest.fail("no login with the real token"))
+    with pytest.raises(e2e.CheckFailed, match="separate test bot"):
+        await e2e.main(["--login"])
+    assert not (tmp_path / "private/config.json").exists()
+
+
+async def test_nothing_is_sent_to_a_peer_that_is_not_the_test_bot(monkeypatch):
+    class IdleBot:
+        def __init__(self, token):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get_me(self):
+            return SimpleNamespace(id=111, username="test_bot")
+
+        async def get_updates(self, **kwargs):
+            return []
+
+    @asynccontextmanager
+    async def started(*args):
+        pytest.fail("the bot must not start")
+        yield
+
+    monkeypatch.setattr(e2e, "Bot", IdleBot)
+    monkeypatch.setattr(e2e, "test_bot", started)
+    monkeypatch.setattr(e2e, "PROBE_SECONDS", 0)
+    client = user_client()
+    client.get_entity.return_value = SimpleNamespace(bot=True, id=222)
+    with pytest.raises(e2e.CheckFailed, match="identity mismatch"):
+        await e2e.run(client, TOKEN)
+    client.send_message.assert_not_called()
+
+
+def test_client_neither_receives_updates_nor_stores_other_chats(tmp_path):
+    pytest.importorskip("telethon")
+    client = e2e.telegram_client(tmp_path, {"api_id": 1, "api_hash": "0" * 32})
+    assert client._no_updates and not client.session.save_entities
+    client.session.close()
+
+
+async def test_no_connect_starts_telethons_update_loop(tmp_path):
+    pytest.importorskip("telethon")
+    client = e2e.telegram_client(tmp_path, {"api_id": 1, "api_hash": "0" * 32})
+    # Telethon's real connect and data center switch, with the network replaced.
+    client._sender = SimpleNamespace(
+        connect=AsyncMock(return_value=True),
+        send=AsyncMock(),
+        disconnect=AsyncMock(),
+        auth_key=SimpleNamespace(key=None),
+    )
+    client.session.save = lambda: None
+    client.get_me = AsyncMock(return_value=None)
+    client._get_dc = AsyncMock(return_value=SimpleNamespace(id=5, ip_address="127.0.0.1", port=443))
+    tasks = []
+    try:
+        await e2e.connect(client)
+        tasks.append(client._updates_handle)
+        await client._switch_dc(5)
+        tasks.append(client._updates_handle)
+        assert tasks[0] is not tasks[1]
+        # Check what each task runs before letting it run: the real loop never yields against this sender.
+        assert [task.get_coro().__name__ for task in tasks] == ["no_updates", "no_updates"]
+    finally:
+        client._updates_handle.cancel()
+        client._keepalive_handle.cancel()
+        client.session.close()
+
+
+async def test_run_command_connects_without_updates(monkeypatch, tmp_path):
+    home = e2e.private_home()
+    (home / "config.json").write_text('{"api_id": 1, "api_hash": "0", "bot_token": "111:test-token"}')
+    (home / "user.session").write_text("")
+    client = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+
+    async def run(connected, token):
+        connected.connect.assert_awaited_once()
+        assert connected._update_loop
+        return 0
+
+    monkeypatch.setattr(e2e, "telegram_client", lambda *args: client)
+    monkeypatch.setattr(e2e, "run", run)
+    assert await e2e.main([]) == 0
+
+
+async def test_run_needs_a_user_account():
+    client = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(id=USER, bot=True)))
+    with pytest.raises(e2e.CheckFailed, match="user account"):
+        await e2e.run(client, "222:test-token")
+
+
+async def test_only_replies_to_the_request_count(tmp_path, no_wait):
+    stray = message(video=1, reply_to=99)
+    answer = message(video=2, reply_to=5)
+
+    class History:
+        async def get_messages(self, peer, min_id, limit):
+            return [stray, answer]
+
+    assert await e2e.replies(History(), "peer", SimpleNamespace(id=5), 1) == [answer]

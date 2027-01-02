@@ -27,9 +27,16 @@ not read. A failure prints only the error type.
 3. In a local terminal, run `make e2e-login`. It asks for the API ID, API hash, test bot token, phone
    number, login code and two-step password. Nothing you type is echoed.
 
+Both targets compare the test token with your real bot's, read from `BOT_TOKEN` in your shell, this
+checkout's `.env` or the main checkout's `.env` (so it also works in a worktree). They refuse the real
+bot's token, and refuse to run when they find no real token to compare with.
+
 `make e2e-login` keeps two files in `~/.config/medier-e2e/` (set `E2E_HOME` to move them): `config.json`
 with the API ID, hash and test token, and `user.session`. The folder has mode 0700 and the files 0600.
 A folder inside a repository is refused, and `*.session` files are also gitignored.
+
+The suite asks Telegram for no updates, does not run Telethon's catch-up loop and stores no contacts in
+the session file. It reads only the test bot's chat.
 
 **The session file grants full access to your Telegram account.** Do not copy or share it. When you no
 longer need it, end the session in Telegram under Settings → Devices and delete the folder. Delete the
@@ -43,7 +50,7 @@ make e2e
 
 The suite
 
-1. refuses a test token that belongs to the bot in `BOT_TOKEN`, from your shell or this checkout's `.env`
+1. refuses a test token that belongs to your real bot, as described above
 2. polls the test token for 15 seconds, and refuses it if another poller or a webhook is using it or it
    has unread messages
 3. starts this checkout's bot, answering only your account, with a fresh `CACHE_PATH` and `LOG_FILE` in
@@ -69,8 +76,30 @@ Instagram photo or video that needs your login. The test bot then reads that bro
 which can open a Keychain prompt.
 
 The idle check cannot see a poller that stays offline for its 15 seconds, for example on a sleeping
-machine. That is why the token must belong to a bot used for nothing else. If the suite reports unread
-messages, drain them by running the bot once with the test token. A new poller that appears during a run
-stops the run.
+machine. That is why the token must belong to a bot used for nothing else. A new poller that appears
+during a run stops the run.
+
+### Drain unread messages
+
+If the suite reports that the test bot has unread messages, run the bot once with the test token, away
+from your real bot's cache and log. In this checkout, enter the token. It is not echoed or saved in shell
+history:
+
+```sh
+read -rs TEST_TOKEN
+```
+
+Then start a bot that answers nobody, in a new temporary folder:
+
+```sh
+(
+  repo="$PWD" dir="$(mktemp -d)" && cd "$dir" &&
+  BOT_TOKEN="$TEST_TOKEN" ALLOWED_USER_IDS= COOKIES_FROM_BROWSER= \
+    CACHE_PATH="$dir/media.sqlite" LOG_FILE="$dir/medier.log" LOG_LEVEL=INFO \
+    uv run --project "$repo" --locked medier
+)
+```
+
+Stop it with Ctrl-C a few seconds after `Run polling` appears, then run `unset TEST_TOKEN`.
 
 The offline tests of the suite run with `make test`.
