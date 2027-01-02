@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 import subprocess
+import threading
 from datetime import datetime
 from itertools import count
 from pathlib import Path
@@ -28,7 +29,7 @@ from aiogram.methods import (
 )
 from aiogram.types import Animation, Chat, Document, Message, MessageEntity, PhotoSize, Update, User, Video
 
-from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router, startup_identity
+from medier.bot import DOWNLOADING, MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router, startup_identity
 from medier.cache import cache_key
 from medier.compress import direct_link
 from medier.config import Settings
@@ -134,14 +135,22 @@ def make_bot(monkeypatch):
                 entities=entities,
             )
             await dp.feed_update(bot, Update(update_id=next(update_ids), message=msg))
+            replies = session.sent
+            # A status that was deleted again is not part of what the user is left with.
+            if any(isinstance(m, DeleteMessage) for m in replies):
+                replies = [m for m in replies if not isinstance(m, DeleteMessage) and _text(m) != DOWNLOADING]
             # Text for plain messages, the method object for everything else (videos, photos, edits, ...).
-            return [m.text if isinstance(m, SendMessage) else m for m in session.sent]
+            return [m.text if isinstance(m, SendMessage) else m for m in replies]
 
         send.session = session
 
         return send
 
     return factory
+
+
+def _text(method):
+    return getattr(method, "text", None)
 
 
 async def _never_fetch(url, workdir):
@@ -610,6 +619,65 @@ async def test_video_uploads_do_not_hold_a_download_slot(send, monkeypatch):
                 await asyncio.sleep(0.01)
     finally:
         release.set()
+        await asyncio.gather(*jobs)
+
+
+@pytest.mark.parametrize("url", [TIKTOK, FACEBOOK])
+@pytest.mark.parametrize("failing", [False, True])
+async def test_video_status_is_posted_first_and_removed(send, monkeypatch, url, failing):
+    monkeypatch.setattr("medier.video._prepare_video", _unexpected if failing else _prepare)
+    await send(OWNER, url, _url(url))
+    calls = _calls(send.session)
+    assert calls[0] == ("SendMessage", "⏳ Downloading…")
+    assert [name for name, _ in calls] == ["SendMessage", "SendMessage" if failing else "SendVideo", "DeleteMessage"]
+
+
+@pytest.mark.parametrize("third", [TIKTOK, FACEBOOK])
+@pytest.mark.parametrize(
+    "holders",
+    [
+        ["https://www.tiktok.com/@user/photo/1", "https://www.tiktok.com/@user/photo/2"],
+        ["https://www.instagram.com/p/one/", "https://www.instagram.com/p/two/"],
+    ],
+    ids=["slideshows", "instagram"],
+)
+async def test_video_waits_visibly_while_both_slots_are_held(make_bot, monkeypatch, holders, third):
+    assert len(holders) == MAX_PARALLEL_DOWNLOADS
+    holding, release, started = [], {url: asyncio.Event() for url in holders}, threading.Event()
+
+    async def stall(url, _workdir):
+        holding.append(url)
+        await release[url].wait()
+        raise DownloadFailed("stop")
+
+    def prepare(_download, url, folder):
+        if url in holders:
+            raise Slideshow(url)
+        started.set()
+        return _prepare(_download, url, folder)
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    monkeypatch.setattr("medier.download.fetch_slides", stall)
+    send = make_bot(fetcher=stall)
+    jobs = []
+    try:
+        async with asyncio.timeout(5):
+            for url in holders:
+                jobs.append(asyncio.create_task(send(OWNER, url, _url(url))))
+                while url not in holding:
+                    await asyncio.sleep(0.01)
+            jobs.append(asyncio.create_task(send(OWNER, third, _url(third))))
+            # Long enough for an unlimited download to start.
+            assert not await asyncio.to_thread(started.wait, 0.2)
+            assert _calls(send.session) == [("SendMessage", "⏳ Downloading…")]
+
+            release[holders[0]].set()
+            await jobs[-1]
+            assert "SendVideo" in [name for name, _ in _calls(send.session)]
+            assert not release[holders[1]].is_set()
+    finally:
+        for event in release.values():
+            event.set()
         await asyncio.gather(*jobs)
 
 

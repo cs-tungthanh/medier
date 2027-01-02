@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 HELP = "Send me an Instagram, TikTok or Facebook Reel link and I'll send the photos and videos back."
 MAX_PARALLEL_DOWNLOADS = 2
+DOWNLOADING = "⏳ Downloading…"
 
 Fetcher = Callable[[str, Path], Awaitable[Post]]
 
@@ -106,7 +107,7 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
     slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
 
     async def handle_instagram(message: Message, link: Link, key: str | None) -> None:
-        status = await message.reply("⏳ Downloading…")
+        status = await message.reply(DOWNLOADING)
         try:
             async with slots:
                 with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
@@ -168,6 +169,8 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     name, download_video = "TikTok video", download_tiktok
                 else:
                     name, download_video = "Facebook reel", download_facebook
+                # Posted before waiting for a slot, so a busy bot doesn't look like it missed the link.
+                status = await message.reply(DOWNLOADING)
                 slideshow = False
                 try:
                     try:
@@ -200,6 +203,7 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                         await message.reply(
                             f"I couldn't send that {name}. Check that it's a public video and try again."
                         )
+                await status.delete()
             else:
                 await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
