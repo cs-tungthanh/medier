@@ -358,6 +358,7 @@ def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
         if not browser or not supported:
             raise
 
+    log.info("Instagram retry with browser cookies")
     cookies = workdir / "cookies.txt"
     try:
         _export_cookies(browser, cookies)

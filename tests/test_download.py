@@ -479,7 +479,8 @@ def test_share_requires_instagram_post(monkeypatch, tmp_path, target):
     assert "extract" not in calls
 
 
-def test_retry_reel_with_browser_only_after_login_failure(monkeypatch, tmp_path):
+def test_retry_reel_with_browser_only_after_login_failure(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="medier.download")
     attempts = []
     fake_ydl(monkeypatch, info=PHOTO_POST)
 
@@ -502,6 +503,7 @@ def test_retry_reel_with_browser_only_after_login_failure(monkeypatch, tmp_path)
     monkeypatch.setattr(download, "_export_cookies", lambda browser, path: None)
     assert _fetch("https://instagram.com/reel/abc/", tmp_path, "firefox").files
     assert attempts == [None, str(tmp_path / "cookies.txt")]
+    assert "Instagram retry with browser cookies" in caplog.messages  # make e2e looks for this
 
 
 def test_private_album_uses_configured_browser(monkeypatch, tmp_path):

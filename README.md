@@ -65,6 +65,11 @@ without downloading. The IDs and captions are stored in `~/.medier/media.sqlite`
 saved: a post with a skipped item or a direct-link reply is downloaded again.
 Delete the file to clear the cache, for example to pick up an edited post.
 
+## Live checks
+
+`make check-link URL=…` downloads a public post without Telegram. `make e2e` tests delivery against a
+separate test bot, using your Telegram account. Read [docs/live-checks.md](docs/live-checks.md) first.
+
 ## Updating downloaders
 
 Run `make update-extractors` when a site changes or as part of regular maintenance.

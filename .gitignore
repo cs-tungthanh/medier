@@ -31,3 +31,6 @@ tmp/
 .DS_Store
 .idea/
 .vscode/
+# Telegram user sessions and SQLite sidecars
+*.session
+*.session-*
