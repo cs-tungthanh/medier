@@ -36,7 +36,7 @@ agent="gui/$(id -u)/com.github.cs-tungthanh.medier"
 launchctl print "$agent"                       # status
 launchctl kickstart -k "$agent"                # restart after a code or .env change
 tail -F ~/.medier/medier.log                   # the bot's log
-tail -f ~/Library/Logs/medier/{stdout,stderr}.log   # crashes and output from before logging starts
+tail -f ~/Library/Logs/medier/{stdout,stderr}.log   # startup errors and output from outside the bot
 ```
 
 Look for `Run polling` in the log, then send `/start` and a public Instagram,

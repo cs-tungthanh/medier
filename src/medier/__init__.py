@@ -56,4 +56,9 @@ def configure_logging(settings: Settings) -> None:
 def main() -> None:
     settings = load_settings()
     configure_logging(settings)
-    asyncio.run(run(settings))
+    try:
+        asyncio.run(run(settings))
+    except Exception:
+        # Python's own traceback would bypass both redaction and rotation.
+        logging.critical("bot crashed", exc_info=True)
+        raise SystemExit(1) from None

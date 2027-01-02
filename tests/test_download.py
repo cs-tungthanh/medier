@@ -83,6 +83,7 @@ def test_downloaded_video_too_large(tmp_path, monkeypatch):
             "rate-limit for accessing posts anonymously. Use --cookies-from-browser or --cookies",
             "needs a login",
         ),
+        ("HTTP Error 503: Service Unavailable", "Couldn't download"),
         ("Requested format is not available. Use --list-formats", "Couldn't download"),
         ("This video is not available from your location due to geo restriction", "Couldn't download"),
         ("ERROR: HTTP Error 404: Not Found", "doesn't exist"),

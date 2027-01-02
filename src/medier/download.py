@@ -246,7 +246,11 @@ def site_error(error: str) -> SiteError | None:
     if "unsupported url" in text or "no suitable extractor" in text:
         return SiteError("That link isn't supported. Send a link to an individual post.")
     # Not a bare "not available": yt-dlp says that about formats and regions too.
-    gone = r"\b(404|410|deleted|removed)\b|not found|could not be found|unavailable|video not available, status code"
+    # Nor an outage: "503 Service Unavailable" says nothing about the post.
+    gone = (
+        r"\b(404|410|deleted|removed)\b|not found|could not be found|video not available, status code"
+        r"|(?<!service )(?<!temporarily )unavailable"
+    )
     if re.search(gone, text):
         return SiteError("That post doesn't exist or was removed.")
     return None

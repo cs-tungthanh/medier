@@ -124,6 +124,24 @@ def test_terminal_also_gets_the_log(configure, tmp_path):
     assert "hello <url>" in stderr.getvalue() and "hello <url>" in (tmp_path / "medier.log").read_text()
 
 
+def test_crash_is_logged_redacted(configure, monkeypatch, tmp_path):
+    path = tmp_path / "medier.log"
+
+    async def crash(settings):
+        raise RuntimeError("https://api.telegram.org/bot123:abc-DEF_9/getUpdates failed")
+
+    monkeypatch.setattr(medier, "run", crash)
+    monkeypatch.setattr(medier, "load_settings", lambda: Settings(_env_file=None, log_file=path))
+    configure(path)  # restores the root logger that main() configures
+    root = logging.getLogger()
+    root.removeHandler(root.handlers[0])
+    with pytest.raises(SystemExit) as exc:
+        medier.main()
+    assert exc.value.code == 1
+    text = path.read_text()
+    assert "bot crashed" in text and "RuntimeError: <url> failed" in text and "abc-DEF" not in text
+
+
 def test_unwritable_log_file_falls_back_to_stderr(configure, tmp_path):
     stderr = configure(tmp_path)  # a folder, not a file
     logging.warning("still logged")
