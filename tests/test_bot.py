@@ -511,7 +511,7 @@ async def test_failed_slideshow_upload_is_not_called_a_video(send, monkeypatch, 
     monkeypatch.setattr("medier.download.fetch_slides", fetch_slides)
     send.session.failing = (method,)
     replies = await send(OWNER, TIKTOK, _url(TIKTOK))
-    assert replies[-1] == "I couldn't send that TikTok slideshow. Please try again."
+    assert replies[-1] == "The TikTok slideshow upload timed out. Please try again."
 
 
 @pytest.mark.parametrize(
@@ -951,3 +951,45 @@ async def test_startup_retries_network_failure(monkeypatch):
     monkeypatch.setattr("medier.bot.asyncio.sleep", sleep)
     assert await startup_identity(client) == owner
     assert [call.args[0] for call in sleep.await_args_list] == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+@pytest.mark.parametrize(
+    ("kind", "failure", "message", "expected"),
+    [
+        ("video", TelegramNetworkError, "Request timeout error", "The TikTok video upload timed out."),
+        ("facebook", TelegramNetworkError, "Request timeout error", "The Facebook reel upload timed out."),
+        ("slideshow", TelegramNetworkError, "ServerDisconnectedError", "The TikTok slideshow upload lost its"),
+        ("slideshow", TelegramBadRequest, "invalid file", "I couldn't send that TikTok slideshow."),
+        ("instagram", TelegramNetworkError, "Request timeout error", "The Instagram upload timed out."),
+    ],
+)
+async def test_upload_failure_reply(make_bot, monkeypatch, caplog, kind, failure, message, expected):
+    async def album(url, workdir, **_kwargs):
+        files = [MediaFile(workdir / f"{i}.jpg", Kind.PHOTO) for i in range(2)]
+        for file in files:
+            file.path.write_bytes(b"jpeg")
+        return Post(files)
+
+    def prepare(download, url, folder):
+        if kind == "slideshow":
+            raise Slideshow("https://www.tiktok.com/@user/photo/123")
+        (folder / "video.mp4").write_bytes(b"video")
+        return {}
+
+    send = make_bot(fetcher=album)
+    original = send.session.make_request
+
+    async def reject(bot, method, timeout=None):
+        if isinstance(method, SendMediaGroup | SendVideo):
+            raise failure(method=method, message=f"{message} https://api.telegram.org/bot123:abc/x?SECRET")
+        return await original(bot, method, timeout)
+
+    monkeypatch.setattr(send.session, "make_request", reject)
+    monkeypatch.setattr("medier.download.fetch_slides", album)
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    url = {"facebook": FACEBOOK, "instagram": INSTAGRAM}.get(kind, TIKTOK)
+    replies = await send(OWNER, url, _url(url))
+    text = replies[-1].text if kind == "instagram" else replies[-1]
+    assert text.removeprefix("❌ ").startswith(expected)
+    assert "public" not in text
+    assert "SECRET" not in text + caplog.text and "123:abc" not in caplog.text

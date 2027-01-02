@@ -86,6 +86,15 @@ async def _send_single(message: Message, media: MediaFile, caption: str | None) 
     return await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
 
 
+def upload_error(media: str, exc: TelegramNetworkError) -> str:
+    """The reply for an upload Telegram never answered."""
+    # aiogram's message can quote the request URL, which holds the token.
+    log.warning("upload failed media=%s error=%s: %s", media, type(exc).__name__, redact(exc.message))
+    if "timeout" in exc.message.lower() or "timed out" in exc.message.lower():
+        return f"The {media} upload timed out. Please try again."
+    return f"The {media} upload lost its connection. Please try again."
+
+
 def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
     fetcher = fetcher or partial(download.fetch, browser=settings.cookies_from_browser)
     router = Router(name="medier")
@@ -109,6 +118,9 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
             await status.edit_text(f"❌ {notes[0]}")
             for note in notes[1:]:
                 await message.reply(note)
+            return
+        except TelegramNetworkError as exc:
+            await status.edit_text("❌ " + upload_error("Instagram", exc))
             return
         except Exception as exc:
             # Exception text and tracebacks can include URLs; keep the INFO+ log free of them.
@@ -176,6 +188,8 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     await message.reply("Couldn't download that TikTok slideshow. Please try again.")
                 except VideoTooLarge as exc:
                     await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.{exc}")
+                except TelegramNetworkError as exc:
+                    await message.reply(upload_error("TikTok slideshow" if slideshow else name, exc))
                 except Exception as exc:
                     # Extractors can raise anything when a site changes. Log the type only: the text can include URLs.
                     kind = "slideshow" if slideshow else "video"
