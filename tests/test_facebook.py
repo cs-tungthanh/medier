@@ -8,7 +8,7 @@ from yt_dlp.extractor.facebook import FacebookIE
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import DownloadError, ExtractorError
 
-from medier.download import SiteError
+from medier.download import LoginRequired, SiteError
 from medier.facebook import download_facebook
 from medier.video import VideoError, VideoTooLarge
 
@@ -113,11 +113,31 @@ def test_share_link_resolves_to_reel(facebook, monkeypatch, tmp_path, kind):
 
 @pytest.mark.parametrize(
     "target",
-    ["https://www.facebook.com/share/r/expired/", "https://www.facebook.com/login/", "https://example.com/reel/123"],
+    [
+        "https://www.facebook.com/someone/posts/123",
+        "https://www.facebook.com/watch/?v=123",
+        "https://example.com/reel/123",
+    ],
 )
 def test_share_link_must_lead_to_a_reel(monkeypatch, tmp_path, target):
     monkeypatch.setattr(YoutubeDL, "urlopen", lambda *_: nullcontext(SimpleNamespace(url=target)))
+    monkeypatch.setattr(YoutubeDL, "extract_info", _raise(AssertionError("unexpected request")))
     with pytest.raises(SiteError, match="isn't supported"):
+        download_facebook("https://www.facebook.com/share/r/abc/", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://www.facebook.com/share/r/abc/",  # invalid or expired token: Facebook stays on the share page
+        "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Freel%2F123",
+        "https://m.facebook.com/login.php?next=x",
+    ],
+)
+def test_dead_or_login_walled_share_link_may_be_private_or_removed(monkeypatch, tmp_path, target):
+    monkeypatch.setattr(YoutubeDL, "urlopen", lambda *_: nullcontext(SimpleNamespace(url=target)))
+    monkeypatch.setattr(YoutubeDL, "extract_info", _raise(AssertionError("unexpected request")))
+    with pytest.raises(LoginRequired, match=r"needs a login .*, or it was removed\."):
         download_facebook("https://www.facebook.com/share/r/abc/", tmp_path)
 
 

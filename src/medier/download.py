@@ -86,6 +86,11 @@ class _YtDlpLogger:
         log.info("yt-dlp: %s", redact(msg))  # surfaced to the user as DownloadFailed
 
 
+NEEDS_LOGIN = "That post needs a login (private or audience-restricted)"
+# For answers that don't tell a restricted post from a deleted one.
+LOGIN_OR_REMOVED = NEEDS_LOGIN + ", or it was removed."
+
+
 class DownloadFailed(Exception):
     """A download that failed for a reason worth telling the user."""
 
@@ -240,10 +245,9 @@ def site_error(error: str) -> SiteError | None:
     text = redact(error).lower()
     # Login first: Instagram's login redirect also mentions a rate limit, and a login retries with cookies.
     if _needs_login(text):
-        message = "That post needs a login (private or audience-restricted)"
         # Logged out, Instagram and Facebook answer a deleted post the same way as a restricted one.
         ambiguous = "empty media response" in text or "no video found" in text
-        return LoginRequired(message + (", or it was removed." if ambiguous else "."))
+        return LoginRequired(LOGIN_OR_REMOVED if ambiguous else NEEDS_LOGIN + ".")
     if re.search(r"\b429\b|rate[ -]?limit|too many requests", text):
         return SiteError("The site is rate-limiting downloads. Try again in a few minutes.")
     if "unsupported url" in text or "no suitable extractor" in text:

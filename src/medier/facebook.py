@@ -11,7 +11,7 @@ from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
 from medier.compress import SOURCE_LIMIT, direct_link
-from medier.download import SiteError, redact, site_error
+from medier.download import LOGIN_OR_REMOVED, LoginRequired, SiteError, redact, site_error
 from medier.tiktok import quiet_logger
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
@@ -74,6 +74,10 @@ def download_facebook(url: str, folder: Path) -> tuple[Path, str | None]:
                 # The app's Share button gives a token that redirects to the reel.
                 with downloader.urlopen("https://www.facebook.com" + path) as response:
                     url = response.url
+                target = urlsplit(url)
+                # A share token that is invalid, expired or login-walled stays on /share/ or ends on /login.
+                if target.hostname in _HOSTS and (_SHARE.fullmatch(target.path) or target.path.startswith("/login")):
+                    raise LoginRequired(LOGIN_OR_REMOVED)
             reel_id = _reel_id(url)
             if not reel_id:
                 raise SiteError("That Facebook link isn't supported. Send a link to a reel.")
