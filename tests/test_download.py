@@ -661,7 +661,9 @@ def test_public_share_link_needs_no_cookies(monkeypatch, tmp_path):
     assert calls["extract"] == "https://www.instagram.com/p/c/"
 
 
-@pytest.mark.parametrize("target", ["https://example.org/accounts/login/", "https://www.instagram.com/user/"])
+@pytest.mark.parametrize(
+    "target", ["https://example.org/accounts/login/", "https://www.instagram.com/user/", "https://www.instagram.com/"]
+)
 def test_share_failure_other_than_login_skips_cookies(monkeypatch, tmp_path, target):
     resolutions, exports, calls = share_redirects(monkeypatch, anonymous=target)
     monkeypatch.setattr(download.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected gallery"))
