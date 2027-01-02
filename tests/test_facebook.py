@@ -56,7 +56,7 @@ def facebook(monkeypatch):
 )
 def test_prefers_hd_unless_iphones_cannot_play_it(facebook, tmp_path, codecs, expected):
     facebook(**codecs)
-    assert download_facebook(REEL, tmp_path)[0] == tmp_path / f"{expected}.mp4"
+    assert download_facebook(REEL, tmp_path) == (tmp_path / f"{expected}.mp4", f"https://example.com/{expected}.mp4")
 
 
 @pytest.mark.parametrize("skipped", [set(), {"sd"}])
@@ -73,8 +73,17 @@ def test_uses_sd_when_hd_is_over_the_limit(facebook, tmp_path):
 
 def test_too_large_when_every_copy_is_over_the_limit(facebook, tmp_path):
     facebook(hd="h264", sd="h264", skipped={"hd", "sd"})
-    with pytest.raises(VideoTooLarge):
+    with pytest.raises(VideoTooLarge, match="Direct media link .*https://example.com/sd.mp4"):
         download_facebook(REEL, tmp_path)
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(3, "sd"), (1, "hd")])
+def test_picks_a_copy_that_fits_before_converting(facebook, monkeypatch, tmp_path, limit, expected):
+    # The fake HD file holds "h264" (4 bytes) and the SD file "h26" (3 bytes).
+    facebook(hd="h264", sd="h26")
+    monkeypatch.setattr("medier.facebook._is_h264", lambda _path: True)
+    monkeypatch.setattr("medier.facebook.TELEGRAM_VIDEO_LIMIT", limit)
+    assert download_facebook(REEL, tmp_path) == (tmp_path / f"{expected}.mp4", f"https://example.com/{expected}.mp4")
 
 
 @pytest.mark.parametrize(

@@ -27,9 +27,7 @@ class VideoTooLarge(VideoError):
 
 
 def _prepare_video(download: Callable[[str, Path], tuple[Path, str | None]], url: str, folder: Path) -> dict[str, int]:
-    source, url = download(url, folder)
-    if not source.is_file() and url:
-        raise VideoTooLarge(direct_link(url))
+    source, link = download(url, folder)
     if not source.is_file():
         raise VideoError("The download did not produce a video")
 
@@ -97,7 +95,7 @@ def _prepare_video(download: Callable[[str, Path], tuple[Path, str | None]], url
         duration = math.ceil(float(metadata["format"]["duration"]))
         fitted = fit_video(video, duration, TELEGRAM_VIDEO_LIMIT)
         if not fitted:
-            raise VideoTooLarge(direct_link(url))
+            raise VideoTooLarge(direct_link(link))
         if fitted != video:
             fitted.replace(video)
         return {

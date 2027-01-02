@@ -15,11 +15,12 @@ from aiogram.methods import DeleteMessage, SendMediaGroup, SendMessage, SendPhot
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
+from medier.compress import direct_link
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
 from medier.facebook import download_facebook
 from medier.tiktok import Slideshow
-from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
+from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
 OWNER = 111
 STRANGER = 999
@@ -502,15 +503,27 @@ async def test_failed_slideshow_download_is_logged_and_not_called_a_video(send, 
     assert "slideshow download failed platform=tiktok: Couldn't find any photo" in caplog.text
 
 
-async def test_oversized_tiktok_offers_link_without_logging_it(send, monkeypatch, caplog):
+async def test_oversized_facebook_reel_offers_link_without_logging_it(send, monkeypatch, caplog):
     def skipped(url, folder):
-        return folder / "source.mp4", "https://cdn/clip.mp4?secret=token"
+        raise VideoTooLarge(direct_link("https://cdn/clip.mp4?secret=token"))
 
-    monkeypatch.setattr("medier.bot.download_tiktok", skipped)
+    monkeypatch.setattr("medier.bot.download_facebook", skipped)
     caplog.set_level(logging.INFO)
-    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    (reply,) = await send(OWNER, FACEBOOK, _url(FACEBOOK))
+    assert reply.startswith("This Facebook reel exceeds Telegram's 50 MB upload limit.")
     assert "https://cdn/clip.mp4?secret=token" in reply
     assert "secret" not in caplog.text
+
+
+async def test_oversized_tiktok_offers_no_link(send, monkeypatch):
+    def extract(_self, url, download=True, **_kwargs):
+        # yt-dlp returns normally when it skips a file over max_filesize.
+        return {"url": "https://example.com/video.mp4"}
+
+    monkeypatch.setattr("medier.tiktok.YoutubeDL.extract_info", extract)
+    link = "https://www.tiktok.com/@user/video/123"
+    (reply,) = await send(OWNER, link, _url(link))
+    assert reply == "This TikTok video exceeds Telegram's 50 MB upload limit."
 
 
 @pytest.mark.parametrize(("link", "downloader"), [(TIKTOK, "download_tiktok"), (FACEBOOK, "download_facebook")])

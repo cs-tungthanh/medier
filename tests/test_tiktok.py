@@ -66,8 +66,8 @@ def test_short_link_prefers_video_with_post_audio(
     monkeypatch.setattr(TikTokVMIE, "_request_webpage", redirect)
     monkeypatch.setattr(TikTokIE, "_real_extract", extract)
     monkeypatch.setattr(YoutubeDL, "process_info", save)
-    path, url = download_tiktok(f"https://{host}/ZMabc/?tracking=example", tmp_path)
-    assert url in {"https://example.com/clean.mp4", "https://example.com/watermarked.mp4"}
+    path, link = download_tiktok(f"https://{host}/ZMabc/?tracking=example", tmp_path)
+    assert link is None
     assert path.read_bytes() == b"video"
 
 

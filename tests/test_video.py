@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from medier.video import _prepare_video
+from medier.video import VideoTooLarge, _prepare_video
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs FFmpeg and ffprobe")
@@ -94,3 +94,34 @@ def test_large_video_is_reencoded_within_budget(tmp_path):
     result = fit_video(source, 2, 200_000)
     assert result and 0 < result.stat().st_size <= 200_000
     assert result.read_bytes().index(b"moov") < result.read_bytes().index(b"mdat")
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs FFmpeg and ffprobe")
+@pytest.mark.parametrize("converted", [True, False])
+def test_prepare_video_uses_the_fitted_file_or_offers_the_link(monkeypatch, tmp_path, converted):
+    source = tmp_path / "source.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64", "-t", "1", "-c:v", "mpeg4", str(source)],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+    def fit(video, _duration, _limit):
+        if not converted:
+            return None
+        fitted = video.with_name("fitted.mp4")
+        fitted.write_bytes(b"fitted")
+        return fitted
+
+    monkeypatch.setattr("medier.video.fit_video", fit)
+
+    def download(_url, _folder):
+        return source, "https://cdn/clip.mp4"
+
+    if converted:
+        _prepare_video(download, "https://example.com/video", tmp_path)
+        assert (tmp_path / "video.mp4").read_bytes() == b"fitted"
+    else:
+        with pytest.raises(VideoTooLarge, match="https://cdn/clip.mp4"):
+            _prepare_video(download, "https://example.com/video", tmp_path)

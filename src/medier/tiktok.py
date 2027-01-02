@@ -10,7 +10,7 @@ from yt_dlp.extractor.tiktok import TikTokVMIE
 from yt_dlp.utils import DownloadError
 
 from medier.compress import SOURCE_LIMIT
-from medier.video import VideoError
+from medier.video import VideoError, VideoTooLarge
 
 # Prefer a clean copy with the post's own audio. TikTok's standalone music
 # track can differ from the post's audio, so try combined formats before silent ones.
@@ -62,8 +62,12 @@ def download_tiktok(url: str, folder: Path) -> tuple[Path, str | None]:
                 r"/(?:@[\w.-]*|share)/photo/\d+/?", urlsplit(url).path
             ):
                 raise Slideshow(url)
-            info = downloader.extract_info(url, download=True)
+            downloader.extract_info(url, download=True)
     except DownloadError:
         raise VideoError("TikTok could not provide a downloadable video") from None
-    selected = (info.get("requested_downloads") or [info])[0]
-    return folder / "source.mp4", selected.get("url")
+    source = folder / "source.mp4"
+    if not source.is_file():
+        # yt-dlp skips files over max_filesize without raising an error.
+        raise VideoTooLarge
+    # No direct link: TikTok's media URLs only open with the extractor's own cookies.
+    return source, None
