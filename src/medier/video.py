@@ -14,6 +14,8 @@ from aiogram.types import FSInputFile, Message
 from medier.compress import UPLOAD_LIMIT, direct_link, fit_video
 
 TELEGRAM_VIDEO_LIMIT = UPLOAD_LIMIT
+# aiogram's default 60 s covers the whole request, too short to upload media on a slow connection.
+UPLOAD_TIMEOUT = 300
 
 
 class VideoError(Exception):
@@ -108,27 +110,30 @@ def _prepare_video(download: Callable[[str, Path], tuple[Path, str | None]], url
 
 
 async def download_and_send_video(
-    message: Message, url: str, download: Callable[[str, Path], tuple[Path, str | None]]
+    message: Message, url: str, download: Callable[[str, Path], tuple[Path, str | None]], slots: asyncio.Semaphore
 ) -> None:
+    """Hold a slot while downloading and converting, not while uploading."""
     with TemporaryDirectory(prefix="medier-") as directory:
         folder = Path(directory)
-        worker = asyncio.create_task(asyncio.to_thread(_prepare_video, download, url, folder))
-        try:
-            metadata = await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Cancellation cannot stop the thread. Wait for its writes before removing the folder.
-            with suppress(Exception):
-                await worker
-            raise
+        async with slots:
+            worker = asyncio.create_task(asyncio.to_thread(_prepare_video, download, url, folder))
+            try:
+                metadata = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # Cancellation cannot stop the thread. Wait for its writes before removing the folder.
+                with suppress(Exception):
+                    await worker
+                raise
 
         video = folder / "video.mp4"
         if video.stat().st_size > TELEGRAM_VIDEO_LIMIT:
             raise VideoTooLarge
 
         thumbnail = folder / "thumbnail.jpg"
-        await message.reply_video(
+        method = message.reply_video(
             FSInputFile(video),
             thumbnail=FSInputFile(thumbnail) if thumbnail.is_file() and thumbnail.stat().st_size < 200_000 else None,
             supports_streaming=True,
             **metadata,
         )
+        await message.bot(method, request_timeout=UPLOAD_TIMEOUT)

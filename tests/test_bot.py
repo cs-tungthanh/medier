@@ -1,5 +1,6 @@
 """Drive the routers with fake updates and record what the bot would send."""
 
+import asyncio
 import logging
 from datetime import datetime
 from itertools import count
@@ -13,7 +14,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.methods import DeleteMessage, SendMediaGroup, SendMessage, SendPhoto, SendVideo, TelegramMethod
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
-from medier.bot import build_ignored_router, build_router
+from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
 from medier.facebook import download_facebook
@@ -510,3 +511,41 @@ async def test_oversized_tiktok_offers_link_without_logging_it(send, monkeypatch
     (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
     assert "https://cdn/clip.mp4?secret=token" in reply
     assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize(("link", "downloader"), [(TIKTOK, "download_tiktok"), (FACEBOOK, "download_facebook")])
+async def test_video_uploads_get_the_album_timeout(send, monkeypatch, link, downloader):
+    def prepare(_download, _url, folder):
+        (folder / "video.mp4").write_bytes(b"mp4")
+        return {"width": 160, "height": 320, "duration": 1}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    await send(OWNER, link, _url(link))
+    assert dict(send.session.timeouts)["SendVideo"] == 300
+
+
+async def test_video_uploads_do_not_hold_a_download_slot(send, monkeypatch):
+    prepared, release = [], asyncio.Event()
+
+    def prepare(_download, url, folder):
+        prepared.append(url)
+        (folder / "video.mp4").write_bytes(b"mp4")
+        return {"width": 160, "height": 320, "duration": 1}
+
+    record = send.session.make_request
+
+    async def stalled_upload(bot, method, timeout=None):
+        if isinstance(method, SendVideo):
+            await release.wait()
+        return await record(bot, method, timeout)
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    monkeypatch.setattr(send.session, "make_request", stalled_upload)
+    jobs = [asyncio.create_task(send(OWNER, TIKTOK, _url(TIKTOK))) for _ in range(MAX_PARALLEL_DOWNLOADS + 1)]
+    try:
+        async with asyncio.timeout(5):
+            while len(prepared) < len(jobs):
+                await asyncio.sleep(0.01)
+    finally:
+        release.set()
+        await asyncio.gather(*jobs)
