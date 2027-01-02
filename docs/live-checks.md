@@ -35,8 +35,7 @@ bot's token, and refuse to run when they find no real token to compare with.
 with the API ID, hash and test token, and `user.session`. The folder has mode 0700 and the files 0600.
 A folder inside a repository is refused, and `*.session` files are also gitignored.
 
-The suite asks Telegram for no updates, does not run Telethon's catch-up loop and stores no contacts in
-the session file. It reads only the test bot's chat.
+When it connects or signs in, Telethon asks Telegram once for the account's update state and any updates since then. The suite discards the result and keeps only the state counters. It does not run Telethon's update loop, stores no contacts in the session file and reads only the test bot's chat.
 
 **The session file grants full access to your Telegram account.** Do not copy or share it. When you no
 longer need it, end the session in Telegram under Settings → Devices and delete the folder. Delete the

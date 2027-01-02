@@ -302,7 +302,7 @@ async def test_login_stores_owner_only_files_and_prints_no_secrets(monkeypatch, 
             self.connected = True
 
         async def start(self, phone, code_callback, password):
-            assert self.connected and self._update_loop, "connect without updates before signing in"
+            assert self.connected and self._update_loop, "stop the update loop before signing in"
             (self.home / "user.session").write_text("")
             (self.home / "user.session").chmod(0o644)
             print("Signed in successfully as Private Name")
@@ -461,7 +461,7 @@ async def test_nothing_is_sent_to_a_peer_that_is_not_the_test_bot(monkeypatch):
     client.send_message.assert_not_called()
 
 
-def test_client_neither_receives_updates_nor_stores_other_chats(tmp_path):
+def test_client_turns_off_pushed_updates_and_entity_storage(tmp_path):
     pytest.importorskip("telethon")
     client = e2e.telegram_client(tmp_path, {"api_id": 1, "api_hash": "0" * 32})
     assert client._no_updates and not client.session.save_entities
@@ -496,7 +496,7 @@ async def test_no_connect_starts_telethons_update_loop(tmp_path):
         client.session.close()
 
 
-async def test_run_command_connects_without_updates(monkeypatch, tmp_path):
+async def test_run_command_stops_the_update_loop_before_connecting(monkeypatch, tmp_path):
     home = e2e.private_home()
     (home / "config.json").write_text('{"api_id": 1, "api_hash": "0", "bot_token": "111:test-token"}')
     (home / "user.session").write_text("")
