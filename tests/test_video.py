@@ -1,4 +1,5 @@
 import json
+import logging
 import shutil
 import subprocess
 
@@ -125,3 +126,18 @@ def test_prepare_video_uses_the_fitted_file_or_offers_the_link(monkeypatch, tmp_
     else:
         with pytest.raises(VideoTooLarge, match="https://cdn/clip.mp4"):
             _prepare_video(download, "https://example.com/video", tmp_path)
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ffmpeg", 180), FileNotFoundError("ffmpeg")])
+def test_failed_conversion_is_logged(tmp_path, monkeypatch, caplog, error):
+    from medier import compress
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(compress.subprocess, "run", fail)
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"x" * 2_000_000)
+    with caplog.at_level(logging.WARNING, logger="medier.compress"):
+        assert compress.fit_video(source, 1, 1_000_000) is None
+    assert f"video conversion failed: {type(error).__name__}" in caplog.text

@@ -562,3 +562,29 @@ async def test_video_uploads_do_not_hold_a_download_slot(send, monkeypatch):
     finally:
         release.set()
         await asyncio.gather(*jobs)
+
+
+LONG_LINK = direct_link("https://cdn/" + "a" * 1200 + ".mp4")
+
+
+async def test_each_skipped_link_gets_its_own_message(make_bot):
+    notes = tuple(f"Item {n} skipped: The video exceeds Telegram's 50 MB limit.{LONG_LINK}" for n in (2, 3, 4, 5))
+
+    async def fetcher(url, workdir):
+        return Post([MediaFile(workdir / "1.jpg", Kind.PHOTO)], skipped=notes)
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert [text for name, text in _calls(send.session) if name == "SendMessage"][1:] == list(notes)
+
+
+async def test_each_link_gets_its_own_message_when_every_item_fails(make_bot):
+    notes = [f"Item {n} skipped: The video exceeds Telegram's 50 MB limit.{LONG_LINK}" for n in (1, 2, 3, 4)]
+
+    async def fetcher(url, workdir):
+        raise DownloadFailed("\n".join(notes))
+
+    send = make_bot(fetcher=fetcher)
+    replies = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert replies[1].text == f"❌ {notes[0]}"
+    assert replies[2:] == notes[1:]

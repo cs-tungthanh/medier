@@ -151,6 +151,17 @@ def probe(path: Path) -> tuple[int | None, int | None, int | None]:
     return stream.get("width"), stream.get("height"), round(float(duration)) if duration else None
 
 
+def _media_link(selected: dict[str, Any], formats: list[dict[str, Any]] | None) -> str:
+    """Link the selected file, or else a single format with sound; never one half of a merged pair."""
+    if selected.get("url"):
+        return direct_link(selected["url"])
+    for fmt in reversed(formats or []):
+        # Instagram's progressive formats report no codecs, so only an explicit "none" rules a format out.
+        if fmt.get("vcodec") != "none" and fmt.get("acodec") != "none" and (link := direct_link(fmt.get("url"))):
+            return link
+    return ""
+
+
 def _downloaded_video(entry: dict[str, Any]) -> MediaFile | None:
     downloads = entry.get("requested_downloads") or []
     if not downloads or not downloads[0].get("filepath"):
@@ -162,7 +173,7 @@ def _downloaded_video(entry: dict[str, Any]) -> MediaFile | None:
     reported = entry.get("duration")
     fitted = fit_video(path, duration or (round(reported) if reported else None), MAX_UPLOAD_BYTES)
     if not fitted:
-        raise TooLarge("The video exceeds Telegram's 50 MB limit." + direct_link(downloads[0].get("url")))
+        raise TooLarge("The video exceeds Telegram's 50 MB limit." + _media_link(downloads[0], entry.get("formats")))
     path = fitted
     return MediaFile(
         path=path,
@@ -370,7 +381,7 @@ def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaF
             raise _extractor_error(str(exc)) from exc
         if media is None:
             selected = (result.get("requested_downloads") or [result])[0]
-            raise TooLarge("The video exceeds Telegram's 50 MB limit." + direct_link(selected.get("url")))
+            raise TooLarge("The video exceeds Telegram's 50 MB limit." + _media_link(selected, result.get("formats")))
         return media
     url = best_photo_url(entry)
     if not url:

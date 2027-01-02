@@ -1,11 +1,14 @@
 """Bound the cost of fitting a video into one Telegram upload."""
 
+import logging
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
 UPLOAD_LIMIT = 50 * 1024 * 1024
 SOURCE_LIMIT = UPLOAD_LIMIT * 4
+
+log = logging.getLogger(__name__)
 
 
 def direct_link(url: str | None) -> str:
@@ -74,6 +77,7 @@ def fit_video(source: Path, duration: int | None, limit: int) -> Path | None:
         )
         if 0 < output.stat().st_size <= limit:
             return output
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        # The type only: the message holds local paths.
+        log.warning("video conversion failed: %s", type(exc).__name__)
     return None
