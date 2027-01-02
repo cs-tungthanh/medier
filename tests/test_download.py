@@ -400,6 +400,8 @@ REFUSAL = "'401 Unauthorized' for 'https://www.instagram.com/api/v1/media/404757
         "Instagram sent an empty media response. Check if this post is accessible in your browser "
         "without being logged-in. If it is not, then use --cookies",
         "This content isn't available to everyone: It can't be seen by certain audiences.",
+        "Restricted Video: You must be 18 years old or over to see this video. "
+        "Use --cookies-from-browser or --cookies for the authentication.",
     ],
 )
 def test_login_errors(error):

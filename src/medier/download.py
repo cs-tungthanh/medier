@@ -409,7 +409,15 @@ def _fetch_ytdlp(url: str, workdir: Path, cookies: Path | None = None) -> Post:
 
 
 def _needs_login(text: str) -> bool:
-    markers = ("login", "logged-in", "private", "registered users", "unauthorized", "isn't available to everyone")
+    markers = (
+        "login",
+        "logged-in",
+        "private",
+        "registered users",
+        "unauthorized",
+        "isn't available to everyone",
+        "for the authentication",
+    )
     return bool(re.search(r"\b401\b", text)) or any(marker in text for marker in markers)
 
 
