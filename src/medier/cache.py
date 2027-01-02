@@ -51,6 +51,7 @@ class MediaCache:
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+                self.path.chmod(0o600)  # captions can come from login-only posts
                 db.execute("CREATE TABLE IF NOT EXISTS posts (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 return db.execute(sql, params).fetchone()
         except (sqlite3.Error, OSError) as exc:

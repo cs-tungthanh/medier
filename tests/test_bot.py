@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import os
+import sqlite3
 from datetime import datetime
 from itertools import count
 from pathlib import Path
@@ -850,3 +852,43 @@ async def test_unusable_cache_does_not_block_delivery(make_bot, monkeypatch, cac
     monkeypatch.setattr("medier.video._prepare_video", _prepare)
     (video,) = await make_bot()(OWNER, TIKTOK, _url(TIKTOK))
     assert isinstance(video, SendVideo)
+
+
+async def test_cached_post_with_document_replays_without_download(make_bot):
+    calls = []
+
+    async def fetcher(url, workdir):
+        calls.append(url)
+        kinds = [Kind.PHOTO, Kind.VIDEO, Kind.DOCUMENT]
+        return Post([MediaFile(workdir / str(i), kind) for i, kind in enumerate(kinds)], caption="once")
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    album, document = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert len(calls) == 1
+    assert [item.media for item in album.media] == ["file-0", "file-1"]
+    assert document.document == "document-id"
+
+
+@pytest.mark.parametrize(
+    "payload", ["not json", "3", '[null, [["bogus", "x"]]]', "[null, []]", '[null, [["photo", 5]]]']
+)
+async def test_unreadable_cache_entry_is_downloaded_again(make_bot, monkeypatch, cache_path, payload):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    with sqlite3.connect(cache_path) as db:
+        db.execute("CREATE TABLE posts (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execute("INSERT INTO posts VALUES (?, ?)", (cache_key(classify(TIKTOK), 123, OWNER), payload))
+    send = make_bot()
+    (video,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert isinstance(video, SendVideo) and not isinstance(video.video, str)
+
+
+async def test_cache_file_is_private_in_a_shared_folder(make_bot, monkeypatch, cache_path):
+    cache_path.parent.chmod(0o755)
+    old = os.umask(0o022)
+    try:
+        monkeypatch.setattr("medier.video._prepare_video", _prepare)
+        await make_bot()(OWNER, TIKTOK, _url(TIKTOK))
+    finally:
+        os.umask(old)
+    assert cache_path.stat().st_mode & 0o077 == 0
