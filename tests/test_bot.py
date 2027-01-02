@@ -107,6 +107,32 @@ def _url(text):
     return [MessageEntity(type="url", offset=start, length=len(text) - start)]
 
 
+async def test_router_passes_configured_browser_to_fetch(monkeypatch):
+    seen = []
+
+    async def fake_fetch(url, workdir, *, browser=None):
+        seen.append(browser)
+        raise DownloadFailed("stop")
+
+    monkeypatch.setattr("medier.download.fetch", fake_fetch)
+    monkeypatch.setenv("COOKIES_FROM_BROWSER", "firefox")
+    monkeypatch.setenv("BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("ALLOWED_USER_IDS", str(OWNER))
+    dp = Dispatcher()
+    # No injected fetcher: this is the wiring the real bot runs.
+    dp.include_router(build_router(Settings(_env_file=None)))
+    message = Message(
+        message_id=1,
+        date=datetime.now(),
+        chat=Chat(id=OWNER, type="private"),
+        from_user=User(id=OWNER, is_bot=False, first_name="x"),
+        text=INSTAGRAM,
+        entities=_url(INSTAGRAM),
+    )
+    await dp.feed_update(Bot("123:abc", session=RecordingSession()), Update(update_id=1, message=message))
+    assert seen == ["firefox"]
+
+
 async def test_start(send):
     assert "Instagram, TikTok or Facebook Reel" in (await send(OWNER, "/start"))[0]
 
@@ -281,7 +307,12 @@ async def test_instagram_photo_is_sent_as_photo(make_bot):
 
 
 async def test_download_failure_is_shown_to_user(make_bot):
+    folders = []
+
     async def fetcher(url, workdir):
+        folders.append(workdir)
+        (workdir / "yt_dlp_left").mkdir()  # what a killed cookie reader leaves behind
+        (workdir / "yt_dlp_left" / "temporary.sqlite").write_bytes(b"cookies")
         raise DownloadFailed("That post needs a login (private or age-restricted).")
 
     send = make_bot(fetcher=fetcher)
@@ -290,6 +321,7 @@ async def test_download_failure_is_shown_to_user(make_bot):
         ("SendMessage", "⏳ Downloading…"),
         ("EditMessageText", "❌ That post needs a login (private or age-restricted)."),
     ]
+    assert not folders[0].exists()
 
 
 async def test_unexpected_error_does_not_leak_details(make_bot, caplog):

@@ -3,8 +3,10 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -26,6 +28,9 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_SIDES = 10_000
 MAX_PHOTO_RATIO = 20
+
+# Reading browser cookies can wait on a Keychain prompt: long enough to answer it, then give up.
+COOKIE_TIMEOUT = 60
 
 # Prefer a single MP4 file Telegram can stream; otherwise merge the best MP4 video and M4A audio.
 VIDEO_FORMAT = "b[ext=mp4][vcodec!=none][acodec!=none]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
@@ -80,7 +85,7 @@ class DownloadFailed(Exception):
     """A download that failed for a reason worth telling the user."""
 
 
-class _GalleryLoginRequired(DownloadFailed):
+class LoginRequired(DownloadFailed):
     pass
 
 
@@ -203,13 +208,13 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
     return MediaFile(path, photo_kind(size, width, height), width, height)
 
 
-def _gallery_error(error: str) -> DownloadFailed:
+def _extractor_error(error: str) -> DownloadFailed:
     if _needs_login(redact(error).lower()):
-        return _GalleryLoginRequired(_explain(error))
+        return LoginRequired(_explain(error))
     return DownloadFailed(_explain(error))
 
 
-def _gallery_post(url: str, workdir: Path, *, slideshow: bool = False) -> Post:
+def _gallery_post(url: str, workdir: Path, cookies: Path | None = None, *, slideshow: bool = False) -> Post:
     # Isolate gallery-dl's global config between workers. Request direct MP4s with audio.
     try:
         result = subprocess.run(
@@ -219,6 +224,7 @@ def _gallery_post(url: str, workdir: Path, *, slideshow: bool = False) -> Post:
                 "gallery_dl",
                 "--config-ignore",
                 "--dump-json",
+                *(["--cookies", str(cookies)] if cookies else []),
                 "-o",
                 "extractor.instagram.videos=merged",
                 # Include audio in the manifest because gallery-dl counts it even when hidden.
@@ -238,7 +244,7 @@ def _gallery_post(url: str, workdir: Path, *, slideshow: bool = False) -> Post:
     except subprocess.CalledProcessError as exc:
         error = exc.stderr.decode(errors="replace")
         log.info("gallery-dl failed: %s", redact(error))
-        raise _gallery_error(error) from exc
+        raise _extractor_error(error) from exc
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         log.info("gallery-dl failed: %s", type(exc).__name__)
         raise DownloadFailed("Couldn't read that post. Try again later.") from exc
@@ -248,7 +254,7 @@ def _gallery_post(url: str, workdir: Path, *, slideshow: bool = False) -> Post:
         if message[0] == -1:
             error = message[1]
             log.info("gallery-dl failed: %s", redact(error.get("error", "unknown")))
-            raise _gallery_error(error.get("message", ""))
+            raise _extractor_error(error.get("message", ""))
     entries = [msg for msg in messages if msg[0] == Message.Url]
     if not entries:
         raise DownloadFailed("Couldn't find any photo or video in that post.")
@@ -286,15 +292,52 @@ _POST = re.compile(r"/(?!share/)(?:[\w.]+/)?(?:p|reels?|tv)/[\w-]+/?")
 _SHARE = re.compile(r"/share/(?:p/|reels?/|tv/)?[\w-]+/?")
 
 
-def _fetch(url: str, workdir: Path) -> Post:
+def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
     path = urlsplit(url).path
-    if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
+    supported = _POST.fullmatch(path) or _SHARE.fullmatch(path)
+    if supported:
         url = "https://www.instagram.com" + path
-        try:
-            return _gallery_post(url, workdir)
-        except _GalleryLoginRequired:
-            log.info("gallery-dl requires login, trying yt-dlp")
-    return _fetch_ytdlp(url, workdir)
+    try:
+        return _fetch_ytdlp(url, workdir)
+    except LoginRequired:
+        if not browser or not supported:
+            raise
+
+    cookies = workdir / "cookies.txt"
+    try:
+        _export_cookies(browser, cookies)
+        if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
+            try:
+                return _gallery_post(url, workdir, cookies)
+            except LoginRequired:
+                log.info("gallery-dl requires login, trying yt-dlp with browser cookies")
+        return _fetch_ytdlp(url, workdir, cookies)
+    finally:
+        cookies.unlink(missing_ok=True)  # don't keep the session on disk during the upload
+
+
+def _export_cookies(browser: str, path: Path) -> None:
+    """Write the browser's Instagram cookies to path, giving up after COOKIE_TIMEOUT."""
+    process = subprocess.Popen(
+        [sys.executable, "-m", "medier.cookies", browser, str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,  # so the group, including a waiting `security` command, can be killed
+        # yt-dlp copies the whole cookie database here; a killed child leaves it, so keep it in the workdir
+        env={**os.environ, "TMPDIR": str(path.parent)},
+    )
+    try:
+        _, stderr = process.communicate(timeout=COOKIE_TIMEOUT)
+        reason = (stderr.decode(errors="replace").strip().splitlines() or ["unknown error"])[-1]
+    except subprocess.TimeoutExpired:
+        reason = f"no answer after {COOKIE_TIMEOUT} s (unanswered Keychain prompt?)"
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+    if process.returncode:
+        log.info("reading browser cookies failed: %s", redact(reason))
+        raise DownloadFailed("That post needs a login, and I couldn't read an Instagram login from the browser.")
 
 
 def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
@@ -303,7 +346,7 @@ def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
         with ydl.urlopen(url) as response:
             target = urlsplit(response.url)
     except (RequestError, OSError) as exc:
-        raise DownloadFailed(_explain(str(exc))) from exc
+        raise _extractor_error(str(exc)) from exc
     if target.hostname not in {"www.instagram.com", "instagram.com", "m.instagram.com"} or not _POST.fullmatch(
         target.path
     ):
@@ -316,7 +359,7 @@ def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaF
         try:
             media = _downloaded_video(ydl.process_ie_result(entry, download=True))
         except DownloadError as exc:
-            raise DownloadFailed(_explain(str(exc))) from exc
+            raise _extractor_error(str(exc)) from exc
         if media is None:
             raise TooLarge("Couldn't download the video; it's probably over Telegram's 50 MB bot limit.")
         return media
@@ -326,8 +369,11 @@ def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaF
     return _download_media(ydl, url, path, False)
 
 
-def _fetch_ytdlp(url: str, workdir: Path) -> Post:
-    with yt_dlp.YoutubeDL(_ydl_options(workdir)) as ydl:
+def _fetch_ytdlp(url: str, workdir: Path, cookies: Path | None = None) -> Post:
+    options = _ydl_options(workdir)
+    if cookies:
+        options["cookiefile"] = str(cookies)
+    with yt_dlp.YoutubeDL(options) as ydl:
         if _SHARE.fullmatch(urlsplit(url).path):
             url = _resolve_share(ydl, url)
         try:
@@ -339,7 +385,7 @@ def _fetch_ytdlp(url: str, workdir: Path) -> Post:
                 raise DownloadFailed("Send a link to an individual Instagram post.")
             entries = list(info["entries"]) if "entries" in info else [info]
         except DownloadError as exc:
-            raise DownloadFailed(_explain(str(exc))) from exc
+            raise _extractor_error(str(exc)) from exc
         if not entries:
             raise DownloadFailed("Couldn't find any photo or video in that post.")
         files = []
@@ -363,7 +409,15 @@ def _fetch_ytdlp(url: str, workdir: Path) -> Post:
 
 
 def _needs_login(text: str) -> bool:
-    markers = ("login", "private", "registered users", "unauthorized", "isn't available to everyone")
+    markers = (
+        "login",
+        "logged-in",
+        "private",
+        "registered users",
+        "unauthorized",
+        "isn't available to everyone",
+        "for the authentication",
+    )
     return bool(re.search(r"\b401\b", text)) or any(marker in text for marker in markers)
 
 
@@ -382,8 +436,8 @@ async def fetch_slides(url: str, workdir: Path) -> Post:
     return await _worker(_gallery_post, url, workdir, slideshow=True)
 
 
-async def fetch(url: str, workdir: Path) -> Post:
-    return await _worker(_fetch, url, workdir)
+async def fetch(url: str, workdir: Path, *, browser: str | None = None) -> Post:
+    return await _worker(_fetch, url, workdir, browser)
 
 
 async def _worker(function, *args, **kwargs) -> Post:
