@@ -11,7 +11,7 @@ from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
 from medier.compress import SOURCE_LIMIT, direct_link
-from medier.download import redact, site_error
+from medier.download import SiteError, redact, site_error
 from medier.tiktok import quiet_logger
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
@@ -76,7 +76,7 @@ def download_facebook(url: str, folder: Path) -> tuple[Path, str | None]:
                     url = response.url
             reel_id = _reel_id(url)
             if not reel_id:
-                raise VideoError("Not a Facebook reel link")
+                raise SiteError("That Facebook link isn't supported. Send a link to a reel.")
             # Rebuild the URL without credentials, custom ports, or tracking parameters.
             info = downloader.extract_info(f"https://www.facebook.com/reel/{reel_id}", download=True)
     except (DownloadError, RequestError) as exc:

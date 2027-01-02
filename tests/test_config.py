@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 
 import pytest
 from pydantic import ValidationError
@@ -107,6 +108,24 @@ def test_log_rotates_and_redacts_urls_tokens_and_cookies(configure, tmp_path):
     assert not stderr.getvalue(), "a redirected stderr is never rotated, so it must not get a copy"
 
 
+def test_log_files_are_private_in_a_shared_folder(configure, tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    folder.chmod(0o755)
+    old = os.umask(0o022)
+    try:
+        configure(folder / "medier.log")
+        logging.warning("before rollover")
+        (handler,) = logging.getLogger().handlers
+        handler.doRollover()
+        logging.warning("after rollover")
+    finally:
+        os.umask(old)
+    files = sorted(folder.glob("medier.log*"))
+    assert len(files) == 2
+    assert all(file.stat().st_mode & 0o077 == 0 for file in files)
+
+
 def test_traceback_is_redacted(configure, tmp_path):
     path = tmp_path / "medier.log"
     configure(path)
@@ -140,6 +159,16 @@ def test_crash_is_logged_redacted(configure, monkeypatch, tmp_path):
     assert exc.value.code == 1
     text = path.read_text()
     assert "bot crashed" in text and "RuntimeError: <url> failed" in text and "abc-DEF" not in text
+
+
+def test_log_file_that_cannot_be_made_private_falls_back_to_stderr(configure, monkeypatch, tmp_path):
+    def refuse(*_args):
+        raise PermissionError
+
+    monkeypatch.setattr("os.chmod", refuse)
+    stderr = configure(tmp_path / "medier.log")
+    logging.warning("still logged")
+    assert "File logging unavailable" in stderr.getvalue() and "still logged" in stderr.getvalue()
 
 
 def test_unwritable_log_file_falls_back_to_stderr(configure, tmp_path):

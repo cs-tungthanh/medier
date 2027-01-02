@@ -902,7 +902,7 @@ async def test_cache_file_is_private_in_a_shared_folder(make_bot, monkeypatch, c
     ("error", "expected", "logged"),
     [
         ("You do not have permission to view this post. Log into an account", "needs a login", "permission"),
-        ("Video not available, status code 10204 https://cdn/x?sig=SECRET", "doesn't exist", "10204"),
+        ("Video not available, status code 0 https://cdn/x?sig=SECRET", "I couldn't send that", "status code 0"),
         ("Unsupported URL: https://example.org/?SECRET", "isn't supported", "Unsupported URL"),
         ("HTTP Error 429: Too Many Requests", "rate-limiting", "429"),
         ("Requested format is not available", "I couldn't send that", "format"),
@@ -993,3 +993,27 @@ async def test_upload_failure_reply(make_bot, monkeypatch, caplog, kind, failure
     assert text.removeprefix("❌ ").startswith(expected)
     assert "public" not in text
     assert "SECRET" not in text + caplog.text and "123:abc" not in caplog.text
+
+
+async def test_tiktok_page_without_video_data_is_not_called_removed(send, monkeypatch):
+    from yt_dlp.extractor.tiktok import TikTokIE
+
+    # yt-dlp's own catch-all: status 0 only means the page carried no video data.
+    monkeypatch.setattr(TikTokIE, "_extract_web_data_and_status", lambda *_a, **_kw: ({}, 0))
+    url = "https://www.tiktok.com/@user/video/123"
+    (reply,) = await send(OWNER, url, _url(url))
+    assert reply == "I couldn't send that TikTok video. Check that it's a public video and try again."
+
+
+@pytest.mark.parametrize("path", ["natgeo", "natgeo/posts/123", "watch/?v=1"])
+async def test_facebook_link_that_is_not_a_reel_is_unsupported(send, monkeypatch, path):
+    from yt_dlp import YoutubeDL
+
+    def no_request(*_args, **_kwargs):
+        raise AssertionError("unexpected request")
+
+    monkeypatch.setattr(YoutubeDL, "urlopen", no_request)
+    monkeypatch.setattr(YoutubeDL, "extract_info", no_request)
+    url = "https://www.facebook.com/" + path
+    (reply,) = await send(OWNER, url, _url(url))
+    assert reply == "That Facebook link isn't supported. Send a link to a reel."

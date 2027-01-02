@@ -66,7 +66,8 @@ def main(action: str) -> None:
     for name in list(os.environ):
         if name.lower() in Settings.model_fields:
             del os.environ[name]
-    if not load_settings().allowed_user_ids:
+    settings = load_settings()
+    if not settings.allowed_user_ids:
         raise SystemExit("Set ALLOWED_USER_IDS in .env before installing")
     config = render(Path.cwd(), logs, uv, ffmpeg)
     plistlib.loads(config)
@@ -78,7 +79,7 @@ def main(action: str) -> None:
     except subprocess.CalledProcessError:
         plist.unlink()
         raise
-    print(f"Loaded {target}. Logs in {logs}")
+    print(f"Loaded {target}. Log in {settings.log_file.expanduser()}, startup errors in {logs}")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import sys
 from logging.handlers import RotatingFileHandler
 
@@ -30,6 +31,19 @@ class SafeFormatter(logging.Formatter):
         return redact(super().format(record).replace(self.token.get_secret_value(), "<token>"))
 
 
+class PrivateFileHandler(RotatingFileHandler):
+    """Owner-only log files, like the cache: they hold user IDs and usernames."""
+
+    def _open(self):
+        stream = super()._open()
+        try:
+            os.chmod(self.baseFilename, 0o600)
+        except OSError:
+            stream.close()
+            raise
+        return stream
+
+
 def configure_logging(settings: Settings) -> None:
     """Log to a rotating file, and also to stderr when someone is watching it.
 
@@ -41,7 +55,7 @@ def configure_logging(settings: Settings) -> None:
     try:
         path = settings.log_file.expanduser()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handlers.append(RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"))
+        handlers.append(PrivateFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"))
     except OSError as exc:
         failure = type(exc).__name__
     if failure or sys.stderr.isatty():

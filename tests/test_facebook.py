@@ -8,6 +8,7 @@ from yt_dlp.extractor.facebook import FacebookIE
 from yt_dlp.networking.exceptions import TransportError
 from yt_dlp.utils import DownloadError, ExtractorError
 
+from medier.download import SiteError
 from medier.facebook import download_facebook
 from medier.video import VideoError, VideoTooLarge
 
@@ -116,7 +117,7 @@ def test_share_link_resolves_to_reel(facebook, monkeypatch, tmp_path, kind):
 )
 def test_share_link_must_lead_to_a_reel(monkeypatch, tmp_path, target):
     monkeypatch.setattr(YoutubeDL, "urlopen", lambda *_: nullcontext(SimpleNamespace(url=target)))
-    with pytest.raises(VideoError, match="Not a Facebook reel"):
+    with pytest.raises(SiteError, match="isn't supported"):
         download_facebook("https://www.facebook.com/share/r/abc/", tmp_path)
 
 
@@ -130,7 +131,7 @@ def test_other_links_are_rejected_without_a_request(monkeypatch, tmp_path, url):
 
     monkeypatch.setattr(YoutubeDL, "urlopen", no_request)
     monkeypatch.setattr(YoutubeDL, "extract_info", no_request)
-    with pytest.raises(VideoError):
+    with pytest.raises(SiteError, match="isn't supported"):
         download_facebook(url, tmp_path)
 
 
