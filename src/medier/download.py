@@ -20,10 +20,12 @@ from gallery_dl.extractor.message import Message
 from yt_dlp.networking.exceptions import HTTPError, RequestError
 from yt_dlp.utils import DownloadError
 
+from medier.compress import SOURCE_LIMIT, UPLOAD_LIMIT, direct_link, fit_video
+
 log = logging.getLogger(__name__)
 
-# Telegram's cloud Bot API rejects uploads above 50 MB (#7 handles bigger files).
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Telegram's cloud Bot API rejects uploads above 50 MB.
+MAX_UPLOAD_BYTES = UPLOAD_LIMIT
 # sendPhoto is stricter: 10 MB, width + height <= 10000, aspect ratio <= 20. Larger photos go as documents.
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_SIDES = 10_000
@@ -103,7 +105,7 @@ def _ydl_options(workdir: Path) -> dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
-        "max_filesize": MAX_UPLOAD_BYTES,
+        "max_filesize": SOURCE_LIMIT,
         "socket_timeout": 30,
         "logger": _YtDlpLogger(),
     }
@@ -149,6 +151,17 @@ def probe(path: Path) -> tuple[int | None, int | None, int | None]:
     return stream.get("width"), stream.get("height"), round(float(duration)) if duration else None
 
 
+def _media_link(selected: dict[str, Any], formats: list[dict[str, Any]] | None) -> str:
+    """Link the selected file, or else a single format with sound; never one half of a merged pair."""
+    if selected.get("url"):
+        return direct_link(selected["url"])
+    for fmt in reversed(formats or []):
+        # Instagram's progressive formats report no codecs, so only an explicit "none" rules a format out.
+        if fmt.get("vcodec") != "none" and fmt.get("acodec") != "none" and (link := direct_link(fmt.get("url"))):
+            return link
+    return ""
+
+
 def _downloaded_video(entry: dict[str, Any]) -> MediaFile | None:
     downloads = entry.get("requested_downloads") or []
     if not downloads or not downloads[0].get("filepath"):
@@ -156,10 +169,12 @@ def _downloaded_video(entry: dict[str, Any]) -> MediaFile | None:
     path = Path(downloads[0]["filepath"])
     if not path.exists():
         return None
-    if path.stat().st_size > MAX_UPLOAD_BYTES:
-        raise TooLarge(f"The video is {path.stat().st_size / 1024 / 1024:.0f} MB; Telegram bots can send up to 50 MB.")
     width, height, duration = probe(path)
     reported = entry.get("duration")
+    fitted = fit_video(path, duration or (round(reported) if reported else None), MAX_UPLOAD_BYTES)
+    if not fitted:
+        raise TooLarge("The video exceeds Telegram's 50 MB limit." + _media_link(downloads[0], entry.get("formats")))
+    path = fitted
     return MediaFile(
         path=path,
         kind=Kind.VIDEO,
@@ -189,8 +204,8 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
             size = 0
             while chunk := response.read(256 * 1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise TooLarge(f"The {kind} is larger than 50 MB.")
+                if size > (SOURCE_LIMIT if video else MAX_UPLOAD_BYTES):
+                    raise TooLarge(f"The {kind} is larger than 50 MB." + direct_link(url))
                 output.write(chunk)
     except HTTPError as exc:
         log.info("media download failed: HTTP %s", exc.status)
@@ -204,7 +219,10 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
         raise DownloadFailed(f"Couldn't download the {kind}.")
     width, height, duration = probe(path)
     if video:
-        return MediaFile(path, Kind.VIDEO, width, height, duration)
+        fitted = fit_video(path, duration, MAX_UPLOAD_BYTES)
+        if not fitted:
+            raise TooLarge("The video exceeds Telegram's 50 MB limit." + direct_link(url))
+        return MediaFile(fitted, Kind.VIDEO, width, height, duration)
     return MediaFile(path, photo_kind(size, width, height), width, height)
 
 
@@ -357,11 +375,13 @@ def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
 def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaFile:
     if entry.get("formats"):
         try:
-            media = _downloaded_video(ydl.process_ie_result(entry, download=True))
+            result = ydl.process_ie_result(entry, download=True)
+            media = _downloaded_video(result)
         except DownloadError as exc:
             raise _extractor_error(str(exc)) from exc
         if media is None:
-            raise TooLarge("Couldn't download the video; it's probably over Telegram's 50 MB bot limit.")
+            selected = (result.get("requested_downloads") or [result])[0]
+            raise TooLarge("The video exceeds Telegram's 50 MB limit." + _media_link(selected, result.get("formats")))
         return media
     url = best_photo_url(entry)
     if not url:

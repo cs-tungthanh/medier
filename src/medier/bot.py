@@ -19,14 +19,12 @@ from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
 from medier.facebook import download_facebook
 from medier.links import Link, Platform, links_in
 from medier.tiktok import Slideshow, download_tiktok
-from medier.video import VideoTooLarge, download_and_send_video
+from medier.video import UPLOAD_TIMEOUT, VideoTooLarge, download_and_send_video
 
 log = logging.getLogger(__name__)
 
 HELP = "Send me an Instagram, TikTok or Facebook Reel link and I'll send the photos and videos back."
 MAX_PARALLEL_DOWNLOADS = 2
-# aiogram's default 60 s covers the whole request, too short to upload an album on a slow connection.
-UPLOAD_TIMEOUT = 300
 
 Fetcher = Callable[[str, Path], Awaitable[Post]]
 
@@ -60,7 +58,8 @@ async def send_post(message: Message, post: Post) -> None:
                 await message.bot(message.reply_media_group(media=items), request_timeout=UPLOAD_TIMEOUT)
             caption = None
     if post.skipped:
-        await message.reply("\n".join(post.skipped))
+        for note in post.skipped:
+            await message.reply(note)
 
 
 async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:
@@ -98,8 +97,11 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     post = await fetcher(link.url, Path(workdir))
                     await send_post(message, post)
         except DownloadFailed as exc:
-            log.info("download failed platform=%s: %s", link.platform, exc)
-            await status.edit_text(f"❌ {exc}")
+            log.info("download failed platform=%s: %s", link.platform, redact(str(exc)))
+            notes = str(exc).splitlines()
+            await status.edit_text(f"❌ {notes[0]}")
+            for note in notes[1:]:
+                await message.reply(note)
             return
         except Exception as exc:
             # Exception text and tracebacks can include URLs; keep the INFO+ log free of them.
@@ -133,11 +135,11 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     name, download_video = "Facebook reel", download_facebook
                 slideshow = False
                 try:
-                    async with slots:
-                        try:
-                            await download_and_send_video(message, link.url, download_video)
-                        except Slideshow as slides:
-                            slideshow = True
+                    try:
+                        await download_and_send_video(message, link.url, download_video, slots)
+                    except Slideshow as slides:
+                        slideshow = True
+                        async with slots:
                             with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
                                 post = await download.fetch_slides(slides.url, Path(workdir))
                                 await send_post(message, post)
@@ -145,8 +147,8 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                     # Only slideshows raise this here. The reason can name other media or sites, so it is not echoed.
                     log.info("slideshow download failed platform=%s: %s", link.platform, redact(str(exc)))
                     await message.reply("Couldn't download that TikTok slideshow. Please try again.")
-                except VideoTooLarge:
-                    await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.")
+                except VideoTooLarge as exc:
+                    await message.reply(f"This {name} exceeds Telegram's 50 MB upload limit.{exc}")
                 except Exception as exc:
                     # Extractors can raise anything when a site changes. Log the type only: the text can include URLs.
                     kind = "slideshow" if slideshow else "video"

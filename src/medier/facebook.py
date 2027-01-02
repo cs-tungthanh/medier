@@ -9,6 +9,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
+from medier.compress import SOURCE_LIMIT, direct_link
 from medier.tiktok import quiet_logger
 from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
@@ -48,14 +49,14 @@ def _is_h264(path: Path) -> bool:
     return probe.stdout.strip() == "h264"
 
 
-def download_facebook(url: str, folder: Path) -> Path:
+def download_facebook(url: str, folder: Path) -> tuple[Path, str | None]:
     options = {
         "allowed_extractors": [r"facebook", r"facebook:reel"],
         # Both are complete files with the reel's audio, but yt-dlp doesn't know their codecs. HD can be
         # VP9 or AV1, which many iPhones can't play, so fetch the small SD copy too and choose below.
         "format": "hd,sd",
         "logger": quiet_logger,
-        "max_filesize": TELEGRAM_VIDEO_LIMIT,
+        "max_filesize": SOURCE_LIMIT,
         "noplaylist": True,
         "outtmpl": str(folder / "%(format_id)s.mp4"),
         "socket_timeout": 15,
@@ -73,15 +74,18 @@ def download_facebook(url: str, folder: Path) -> Path:
             if not reel_id:
                 raise VideoError("Not a Facebook reel link")
             # Rebuild the URL without credentials, custom ports, or tracking parameters.
-            downloader.extract_info(f"https://www.facebook.com/reel/{reel_id}", download=True)
+            info = downloader.extract_info(f"https://www.facebook.com/reel/{reel_id}", download=True)
     except (DownloadError, RequestError):
         raise VideoError("Facebook could not provide a downloadable reel") from None
 
+    links = {item["format_id"]: item.get("url") for item in info.get("requested_downloads") or []}
     copies = [path for path in (folder / "hd.mp4", folder / "sd.mp4") if path.is_file()]
     if not copies:
         # yt-dlp skips files over max_filesize without raising an error.
-        raise VideoTooLarge
-    for path in copies:
-        if _is_h264(path):
-            return path
-    raise VideoError("Facebook offers no H.264 copy of this reel")
+        raise VideoTooLarge(direct_link(links.get("sd") or links.get("hd")))
+    playable = [path for path in copies if _is_h264(path)]
+    if not playable:
+        raise VideoError("Facebook offers no H.264 copy of this reel")
+    # Prefer a copy that needs no conversion.
+    path = next((path for path in playable if path.stat().st_size <= TELEGRAM_VIDEO_LIMIT), playable[0])
+    return path, links.get(path.stem)

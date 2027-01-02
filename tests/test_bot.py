@@ -1,5 +1,6 @@
 """Drive the routers with fake updates and record what the bot would send."""
 
+import asyncio
 import logging
 from datetime import datetime
 from itertools import count
@@ -13,12 +14,13 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.methods import DeleteMessage, SendMediaGroup, SendMessage, SendPhoto, SendVideo, TelegramMethod
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
-from medier.bot import build_ignored_router, build_router
+from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
+from medier.compress import direct_link
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post
 from medier.facebook import download_facebook
 from medier.tiktok import Slideshow
-from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError
+from medier.video import TELEGRAM_VIDEO_LIMIT, VideoError, VideoTooLarge
 
 OWNER = 111
 STRANGER = 999
@@ -499,3 +501,90 @@ async def test_failed_slideshow_download_is_logged_and_not_called_a_video(send, 
     assert "video" not in reply
     assert "public" not in reply
     assert "slideshow download failed platform=tiktok: Couldn't find any photo" in caplog.text
+
+
+async def test_oversized_facebook_reel_offers_link_without_logging_it(send, monkeypatch, caplog):
+    def skipped(url, folder):
+        raise VideoTooLarge(direct_link("https://cdn/clip.mp4?secret=token"))
+
+    monkeypatch.setattr("medier.bot.download_facebook", skipped)
+    caplog.set_level(logging.INFO)
+    (reply,) = await send(OWNER, FACEBOOK, _url(FACEBOOK))
+    assert reply.startswith("This Facebook reel exceeds Telegram's 50 MB upload limit.")
+    assert "https://cdn/clip.mp4?secret=token" in reply
+    assert "secret" not in caplog.text
+
+
+async def test_oversized_tiktok_offers_no_link(send, monkeypatch):
+    def extract(_self, url, download=True, **_kwargs):
+        # yt-dlp returns normally when it skips a file over max_filesize.
+        return {"url": "https://example.com/video.mp4"}
+
+    monkeypatch.setattr("medier.tiktok.YoutubeDL.extract_info", extract)
+    link = "https://www.tiktok.com/@user/video/123"
+    (reply,) = await send(OWNER, link, _url(link))
+    assert reply == "This TikTok video exceeds Telegram's 50 MB upload limit."
+
+
+@pytest.mark.parametrize(("link", "downloader"), [(TIKTOK, "download_tiktok"), (FACEBOOK, "download_facebook")])
+async def test_video_uploads_get_the_album_timeout(send, monkeypatch, link, downloader):
+    def prepare(_download, _url, folder):
+        (folder / "video.mp4").write_bytes(b"mp4")
+        return {"width": 160, "height": 320, "duration": 1}
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    await send(OWNER, link, _url(link))
+    assert dict(send.session.timeouts)["SendVideo"] == 300
+
+
+async def test_video_uploads_do_not_hold_a_download_slot(send, monkeypatch):
+    prepared, release = [], asyncio.Event()
+
+    def prepare(_download, url, folder):
+        prepared.append(url)
+        (folder / "video.mp4").write_bytes(b"mp4")
+        return {"width": 160, "height": 320, "duration": 1}
+
+    record = send.session.make_request
+
+    async def stalled_upload(bot, method, timeout=None):
+        if isinstance(method, SendVideo):
+            await release.wait()
+        return await record(bot, method, timeout)
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    monkeypatch.setattr(send.session, "make_request", stalled_upload)
+    jobs = [asyncio.create_task(send(OWNER, TIKTOK, _url(TIKTOK))) for _ in range(MAX_PARALLEL_DOWNLOADS + 1)]
+    try:
+        async with asyncio.timeout(5):
+            while len(prepared) < len(jobs):
+                await asyncio.sleep(0.01)
+    finally:
+        release.set()
+        await asyncio.gather(*jobs)
+
+
+LONG_LINK = direct_link("https://cdn/" + "a" * 1200 + ".mp4")
+
+
+async def test_each_skipped_link_gets_its_own_message(make_bot):
+    notes = tuple(f"Item {n} skipped: The video exceeds Telegram's 50 MB limit.{LONG_LINK}" for n in (2, 3, 4, 5))
+
+    async def fetcher(url, workdir):
+        return Post([MediaFile(workdir / "1.jpg", Kind.PHOTO)], skipped=notes)
+
+    send = make_bot(fetcher=fetcher)
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert [text for name, text in _calls(send.session) if name == "SendMessage"][1:] == list(notes)
+
+
+async def test_each_link_gets_its_own_message_when_every_item_fails(make_bot):
+    notes = [f"Item {n} skipped: The video exceeds Telegram's 50 MB limit.{LONG_LINK}" for n in (1, 2, 3, 4)]
+
+    async def fetcher(url, workdir):
+        raise DownloadFailed("\n".join(notes))
+
+    send = make_bot(fetcher=fetcher)
+    replies = await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert replies[1].text == f"❌ {notes[0]}"
+    assert replies[2:] == notes[1:]

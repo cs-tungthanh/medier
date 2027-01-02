@@ -508,3 +508,43 @@ def test_unreadable_browser_cookies(monkeypatch, tmp_path, path):
     monkeypatch.setattr(download, "_gallery_post", refused)
     with pytest.raises(DownloadFailed, match="couldn't read an Instagram login from the browser"):
         _fetch("https://instagram.com" + path, tmp_path, "nosuchbrowser")
+
+
+def test_large_video_offers_direct_link(monkeypatch, tmp_path):
+    monkeypatch.setattr(download, "MAX_UPLOAD_BYTES", 5)
+    monkeypatch.setattr(download, "probe", lambda path: (720, 1280, 800))
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"oversized")
+    with pytest.raises(TooLarge, match="https://cdn/clip.mp4"):
+        _downloaded_video({"requested_downloads": [{"filepath": str(path), "url": "https://cdn/clip.mp4"}]})
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_merged_video_links_a_format_with_sound(monkeypatch, tmp_path, fits):
+    monkeypatch.setattr(download, "MAX_UPLOAD_BYTES", 5)
+    monkeypatch.setattr(download, "probe", lambda path: (720, 1280, 800))
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"oversized")
+    formats = [
+        {"format_id": "dash-a", "url": "https://cdn/audio.m4a", "vcodec": "none", "acodec": "mp4a"},
+        {"format_id": "1", "url": "https://cdn/progressive.mp4"},
+        {"format_id": "dash-v", "url": "https://cdn/video.mp4", "vcodec": "avc1", "acodec": "none"},
+    ]
+    selected = {"format_id": "dash-v+dash-a", "requested_formats": formats[::2]}
+    if fits:
+        selected["filepath"] = str(path)
+    result = {"formats": formats, "requested_downloads": [selected]}
+    monkeypatch.setattr(download.yt_dlp.YoutubeDL, "process_ie_result", lambda self, entry, download: result)
+    with download.yt_dlp.YoutubeDL({"quiet": True}) as ydl, pytest.raises(TooLarge) as exc:
+        download._yt_item(ydl, {"formats": formats}, tmp_path / "1.jpg")
+    assert "https://cdn/progressive.mp4" in str(exc.value)
+    assert "dash" not in str(exc.value) and "video.mp4" not in str(exc.value)
+
+
+def test_merged_video_without_a_format_with_sound_has_no_link():
+    # Only the two DASH halves: linking either would give a silent video or an audio-only file.
+    formats = [
+        {"format_id": "dash-v", "url": "https://cdn/video.mp4", "vcodec": "avc1", "acodec": "none"},
+        {"format_id": "dash-a", "url": "https://cdn/audio.m4a", "vcodec": "none", "acodec": "mp4a"},
+    ]
+    assert download._media_link({"format_id": "dash-v+dash-a"}, formats) == ""
