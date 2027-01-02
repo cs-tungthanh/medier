@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import SecretStr, field_validator
@@ -13,6 +14,7 @@ class Settings(BaseSettings):
     bot_token: SecretStr
     allowed_user_ids: Annotated[frozenset[int], NoDecode] = frozenset()
     cookies_from_browser: str | None = None
+    cache_path: Path = Path.home() / ".medier" / "media.sqlite"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
     @field_validator("bot_token")

@@ -109,7 +109,7 @@ def _prepare_video(download: Callable[[str, Path], tuple[Path, str | None]], url
 
 async def download_and_send_video(
     message: Message, url: str, download: Callable[[str, Path], tuple[Path, str | None]], slots: asyncio.Semaphore
-) -> None:
+) -> Message:
     """Hold a slot while downloading and converting, not while uploading."""
     with TemporaryDirectory(prefix="medier-") as directory:
         folder = Path(directory)
@@ -134,4 +134,4 @@ async def download_and_send_video(
             supports_streaming=True,
             **metadata,
         )
-        await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
+        return await message.bot(method, request_timeout=UPLOAD_TIMEOUT)

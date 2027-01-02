@@ -9,11 +9,12 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.exceptions import TelegramBadRequest, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message
 
 from medier import download
+from medier.cache import MediaCache, cache_key
 from medier.config import Settings
 from medier.download import DownloadFailed, Kind, MediaFile, Post, redact
 from medier.facebook import download_facebook
@@ -30,7 +31,7 @@ Fetcher = Callable[[str, Path], Awaitable[Post]]
 
 
 def _album_item(media: MediaFile, caption: str | None) -> InputMediaPhoto | InputMediaVideo:
-    file = FSInputFile(media.path)
+    file = FSInputFile(media.path) if isinstance(media.path, Path) else media.path
     if media.kind is Kind.PHOTO:
         return InputMediaPhoto(media=file, caption=caption)
     return InputMediaVideo(
@@ -43,7 +44,9 @@ def _album_item(media: MediaFile, caption: str | None) -> InputMediaPhoto | Inpu
     )
 
 
-async def send_post(message: Message, post: Post) -> None:
+async def send_post(message: Message, post: Post, *, sent: list[Message] | None = None) -> list[Message]:
+    if sent is None:
+        sent = []
     author = f"@{post.uploader}" if post.uploader else None
     text = "\n\n".join(filter(None, (author, post.caption)))
     # Budget 1024 UTF-16 units, dropping any incomplete surrogate pair at the cut.
@@ -52,18 +55,19 @@ async def send_post(message: Message, post: Post) -> None:
     for documents, run in groupby(post.files, key=lambda item: item.kind is Kind.DOCUMENT):
         for batch in batched(run, 1 if documents else 10):
             if len(batch) == 1:
-                await _send_single(message, batch[0], caption)
+                sent.append(await _send_single(message, batch[0], caption))
             else:
                 items = [_album_item(item, caption if i == 0 else None) for i, item in enumerate(batch)]
-                await message.bot(message.reply_media_group(media=items), request_timeout=UPLOAD_TIMEOUT)
+                sent.extend(await message.bot(message.reply_media_group(media=items), request_timeout=UPLOAD_TIMEOUT))
             caption = None
     if post.skipped:
         for note in post.skipped:
             await message.reply(note)
+    return sent if not post.skipped else []
 
 
-async def _send_single(message: Message, media: MediaFile, caption: str | None) -> None:
-    file = FSInputFile(media.path)
+async def _send_single(message: Message, media: MediaFile, caption: str | None) -> Message:
+    file = FSInputFile(media.path) if isinstance(media.path, Path) else media.path
     if media.kind is Kind.VIDEO:
         method = message.reply_video(
             file,
@@ -75,9 +79,11 @@ async def _send_single(message: Message, media: MediaFile, caption: str | None) 
         )
     elif media.kind is Kind.PHOTO:
         method = message.reply_photo(file, caption=caption)
+    elif media.kind is Kind.ANIMATION:
+        method = message.reply_animation(file, caption=caption)
     else:
         method = message.reply_document(file, caption=caption)
-    await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
+    return await message.bot(method, request_timeout=UPLOAD_TIMEOUT)
 
 
 def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
@@ -87,15 +93,16 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
     # "ignored" router, which logs the sender and replies nothing.
     router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user.id.in_(settings.allowed_user_ids))
 
+    cache = MediaCache(settings.cache_path)
     slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
 
-    async def handle_instagram(message: Message, link: Link) -> None:
+    async def handle_instagram(message: Message, link: Link, key: str | None) -> None:
         status = await message.reply("⏳ Downloading…")
         try:
             async with slots:
                 with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
                     post = await fetcher(link.url, Path(workdir))
-                    await send_post(message, post)
+                    await cache.save(key, await send_post(message, post))
         except DownloadFailed as exc:
             log.info("download failed platform=%s: %s", link.platform, redact(str(exc)))
             notes = str(exc).splitlines()
@@ -126,8 +133,24 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
         for link in supported:
             # Not the URL: query strings and hidden links can carry tokens or identifiers.
             log.info("request platform=%s user=%s", link.platform, message.from_user and message.from_user.id)
+            key = cache_key(link, message.bot.id, message.chat.id)
+            if key and (cached := await cache.get(key)):
+                sent = []
+                try:
+                    await send_post(message, cached, sent=sent)
+                    continue
+                except TelegramBadRequest:
+                    await cache.invalidate(key)
+                    if sent:
+                        await message.reply("Part of this album expired. Send the link again to refresh it.")
+                        continue
+                except Exception as exc:
+                    # Keep the entry: a network or rate-limit error says nothing about the file IDs.
+                    log.warning("cached delivery failed platform=%s error=%s", link.platform, type(exc).__name__)
+                    await message.reply("I couldn't send that post. Please try again.")
+                    continue
             if link.platform == Platform.INSTAGRAM:
-                await handle_instagram(message, link)
+                await handle_instagram(message, link, key)
             elif link.platform in (Platform.TIKTOK, Platform.FACEBOOK):
                 if link.platform == Platform.TIKTOK:
                     name, download_video = "TikTok video", download_tiktok
@@ -136,13 +159,14 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                 slideshow = False
                 try:
                     try:
-                        await download_and_send_video(message, link.url, download_video, slots)
+                        video = await download_and_send_video(message, link.url, download_video, slots)
+                        await cache.save(key, [video])
                     except Slideshow as slides:
                         slideshow = True
                         async with slots:
                             with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
                                 post = await download.fetch_slides(slides.url, Path(workdir))
-                                await send_post(message, post)
+                                await cache.save(key, await send_post(message, post))
                 except DownloadFailed as exc:
                     # Only slideshows raise this here. The reason can name other media or sites, so it is not echoed.
                     log.info("slideshow download failed platform=%s: %s", link.platform, redact(str(exc)))
