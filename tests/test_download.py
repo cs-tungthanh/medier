@@ -16,10 +16,10 @@ from medier.download import (
     Kind,
     TooLarge,
     _downloaded_video,
-    _explain,
     _fetch,
     _fetch_ytdlp,
     best_photo_url,
+    extractor_error,
     fetch,
     photo_kind,
     redact,
@@ -77,12 +77,21 @@ def test_downloaded_video_too_large(tmp_path, monkeypatch):
     [
         ("ERROR: This content is only available for registered users", "needs a login"),
         ("ERROR: You have exceeded the rate-limit", "rate-limiting"),
+        # yt-dlp's exact login redirect: it mentions a rate limit, but only a login (cookie retry) gets past it.
+        (
+            "ERROR: [Instagram] Cxyz: The webpage request was redirected to the login page. You have exceeded the "
+            "rate-limit for accessing posts anonymously. Use --cookies-from-browser or --cookies",
+            "needs a login",
+        ),
+        ("HTTP Error 503: Service Unavailable", "Couldn't download"),
+        ("Requested format is not available. Use --list-formats", "Couldn't download"),
+        ("This video is not available from your location due to geo restriction", "Couldn't download"),
         ("ERROR: HTTP Error 404: Not Found", "doesn't exist"),
         ("ERROR: something else", "Couldn't download"),
     ],
 )
-def test_explain(error, expected):
-    assert expected in _explain(error)
+def test_error_messages(error, expected):
+    assert expected in str(extractor_error(error))
 
 
 # --- _fetch orchestration with a fake YoutubeDL ---------------------------------------------------
@@ -304,6 +313,15 @@ def test_playlist_does_not_expand_profile(monkeypatch, tmp_path):
     fake_ydl(monkeypatch, info={"entries": [PHOTO_POST, VIDEO_POST]})
     with pytest.raises(DownloadFailed, match="individual"):
         _fetch("https://www.instagram.com/owner/", tmp_path)
+    with pytest.raises(DownloadFailed, match="individual"):
+        _fetch_ytdlp("https://www.instagram.com/owner/tagged/", tmp_path)
+
+
+@pytest.mark.parametrize("path", ["", "/", "/owner", "/owner.name/"])
+def test_profile_link_is_unsupported_without_a_request(monkeypatch, tmp_path, path):
+    monkeypatch.setattr(download.yt_dlp, "YoutubeDL", lambda *_a, **_kw: pytest.fail("unexpected request"))
+    with pytest.raises(DownloadFailed, match="isn't supported"):
+        _fetch("https://www.instagram.com" + path, tmp_path)
 
 
 def test_gallery_video_over_limit(monkeypatch, tmp_path):
@@ -405,12 +423,24 @@ REFUSAL = "'401 Unauthorized' for 'https://www.instagram.com/api/v1/media/404757
     ],
 )
 def test_login_errors(error):
-    assert "needs a login" in _explain(error)
+    assert "needs a login" in str(extractor_error(error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[Instagram] x: Instagram sent an empty media response. Check if this post is accessible in your browser "
+        "without being logged-in",
+        "[facebook] 1: No video found. Check if this post is accessible in your browser without being logged-in",
+    ],
+)
+def test_ambiguous_login_errors_mention_removal(error):
+    assert str(extractor_error(error)).endswith("(private or audience-restricted), or it was removed.")
 
 
 def test_status_codes_inside_ids_are_ignored():
-    assert _explain("Error reading 4047573901575806577") == _explain("unknown")
-    assert _explain("Error reading https://instagram.com/p/404/") == _explain("unknown")
+    assert str(extractor_error("Error reading 4047573901575806577")) == str(extractor_error("unknown"))
+    assert str(extractor_error("Error reading https://instagram.com/p/404/")) == str(extractor_error("unknown"))
 
 
 @pytest.mark.parametrize("path", ["/p/c/", "/share/abc/", "/share/p/abc/"])

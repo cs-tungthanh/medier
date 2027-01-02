@@ -23,13 +23,14 @@ def launchctl(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
-    monkeypatch.setattr(medier, "load_settings", lambda: Mock(allowed_user_ids={1}))
+    settings = Mock(allowed_user_ids={1}, log_file=tmp_path / ".medier/medier.log")
+    monkeypatch.setattr(medier, "load_settings", lambda: settings)
     run = Mock(return_value=Mock(returncode=1))
     monkeypatch.setattr(subprocess, "run", run)
     return run
 
 
-def test_install_and_remove_agent(tmp_path, launchctl):
+def test_install_and_remove_agent(tmp_path, launchctl, capsys):
     Path(".env").write_text("BOT_TOKEN=do-not-copy")
     service("install")
     plist = next((tmp_path / "Library/LaunchAgents").glob("*.plist"))
@@ -45,6 +46,8 @@ def test_install_and_remove_agent(tmp_path, launchctl):
     assert logs.is_dir()
     assert config["StandardErrorPath"] == str(logs / "stderr.log")
     assert config["StandardOutPath"] == str(logs / "stdout.log")
+    printed = capsys.readouterr().out
+    assert f"Log in {tmp_path / '.medier/medier.log'}" in printed and f"startup errors in {logs}" in printed
 
     launchctl.return_value.returncode = 0
     service("uninstall")

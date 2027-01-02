@@ -63,11 +63,13 @@ class Post:
 
 
 _URL = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
+# Cookie headers and Instagram's session cookies, wherever an error message quotes them.
+_COOKIE = re.compile(r"\b((?:set-)?cookie\s*:\s*|(?:sessionid|csrftoken|ds_user_id|rur)=)[^\n]+", re.IGNORECASE)
 
 
 def redact(text: str) -> str:
-    """Replace URLs in text: query strings can carry tokens or identifiers that must not reach the log."""
-    return _URL.sub("<url>", text)
+    """Replace URLs and cookies in text: they can carry secrets or identifiers that must not reach the log."""
+    return _COOKIE.sub(r"\1<redacted>", _URL.sub("<url>", text))
 
 
 class _YtDlpLogger:
@@ -84,11 +86,20 @@ class _YtDlpLogger:
         log.info("yt-dlp: %s", redact(msg))  # surfaced to the user as DownloadFailed
 
 
+NEEDS_LOGIN = "That post needs a login (private or audience-restricted)"
+# For answers that don't tell a restricted post from a deleted one.
+LOGIN_OR_REMOVED = NEEDS_LOGIN + ", or it was removed."
+
+
 class DownloadFailed(Exception):
     """A download that failed for a reason worth telling the user."""
 
 
-class LoginRequired(DownloadFailed):
+class SiteError(DownloadFailed):
+    """A recognised answer from the site, worded to fit any kind of post."""
+
+
+class LoginRequired(SiteError):
     pass
 
 
@@ -210,6 +221,8 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
                 output.write(chunk)
     except HTTPError as exc:
         log.info("media download failed: HTTP %s", exc.status)
+        if exc.status == 429:
+            raise extractor_error("HTTP 429") from exc
         if exc.status in (403, 404, 410):
             raise DownloadFailed(f"That {kind} is no longer available.") from exc
         raise DownloadFailed(f"Couldn't download the {kind}. Try again later.") from exc
@@ -227,10 +240,31 @@ def _download_media(ydl: yt_dlp.YoutubeDL, url: str, path: Path, video: bool) ->
     return MediaFile(path, photo_kind(size, width, height), width, height)
 
 
-def _extractor_error(error: str) -> DownloadFailed:
-    if _needs_login(redact(error).lower()):
-        return LoginRequired(_explain(error))
-    return DownloadFailed(_explain(error))
+def site_error(error: str) -> SiteError | None:
+    """The friendly reply for an extractor's error message, or None if it isn't a known one."""
+    text = redact(error).lower()
+    # Login first: Instagram's login redirect also mentions a rate limit, and a login retries with cookies.
+    if _needs_login(text):
+        # Logged out, Instagram and Facebook answer a deleted post the same way as a restricted one.
+        ambiguous = "empty media response" in text or "no video found" in text
+        return LoginRequired(LOGIN_OR_REMOVED if ambiguous else NEEDS_LOGIN + ".")
+    if re.search(r"\b429\b|rate[ -]?limit|too many requests", text):
+        return SiteError("The site is rate-limiting downloads. Try again in a few minutes.")
+    if "unsupported url" in text or "no suitable extractor" in text:
+        return SiteError("That link isn't supported. Send a link to an individual post.")
+    # Not a bare "not available": yt-dlp says that about formats and regions too.
+    # Nor an outage ("503 Service Unavailable"), nor TikTok's "Video not available, status code N" catch-all.
+    gone = (
+        r"\b(404|410|deleted|removed)\b|not found|could not be found"
+        r"|(?<!service )(?<!temporarily )unavailable"
+    )
+    if re.search(gone, text):
+        return SiteError("That post doesn't exist or was removed.")
+    return None
+
+
+def extractor_error(error: str) -> DownloadFailed:
+    return site_error(error) or DownloadFailed("Couldn't download that post.")
 
 
 def _gallery_post(url: str, workdir: Path, cookies: Path | None = None, *, slideshow: bool = False) -> Post:
@@ -263,7 +297,7 @@ def _gallery_post(url: str, workdir: Path, cookies: Path | None = None, *, slide
     except subprocess.CalledProcessError as exc:
         error = exc.stderr.decode(errors="replace")
         log.info("gallery-dl failed: %s", redact(error))
-        raise _extractor_error(error) from exc
+        raise extractor_error(error) from exc
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         log.info("gallery-dl failed: %s", type(exc).__name__)
         raise DownloadFailed("Couldn't read that post. Try again later.") from exc
@@ -273,7 +307,7 @@ def _gallery_post(url: str, workdir: Path, cookies: Path | None = None, *, slide
         if message[0] == -1:
             error = message[1]
             log.info("gallery-dl failed: %s", redact(error.get("error", "unknown")))
-            raise _extractor_error(error.get("message", ""))
+            raise extractor_error(error.get("message", ""))
     entries = [msg for msg in messages if msg[0] == Message.Url]
     if not entries:
         raise DownloadFailed("Couldn't find any photo or video in that post.")
@@ -313,6 +347,8 @@ _SHARE = re.compile(r"/share/(?:p/|reels?/|tv/)?[\w-]+/?")
 
 def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
     path = urlsplit(url).path
+    if re.fullmatch(r"(/[\w.]*)?/?", path):  # the home page or a profile: yt-dlp's own error says neither
+        raise DownloadFailed("That link isn't supported. Send a link to an individual post.")
     supported = _POST.fullmatch(path) or _SHARE.fullmatch(path)
     if supported:
         url = "https://www.instagram.com" + path
@@ -365,7 +401,7 @@ def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
         with ydl.urlopen(url) as response:
             target = urlsplit(response.url)
     except (RequestError, OSError) as exc:
-        raise _extractor_error(str(exc)) from exc
+        raise extractor_error(str(exc)) from exc
     if target.hostname not in {"www.instagram.com", "instagram.com", "m.instagram.com"} or not _POST.fullmatch(
         target.path
     ):
@@ -379,7 +415,7 @@ def _yt_item(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any], path: Path) -> MediaF
             result = ydl.process_ie_result(entry, download=True)
             media = _downloaded_video(result)
         except DownloadError as exc:
-            raise _extractor_error(str(exc)) from exc
+            raise extractor_error(str(exc)) from exc
         if media is None:
             selected = (result.get("requested_downloads") or [result])[0]
             raise TooLarge("The video exceeds Telegram's 50 MB limit." + _media_link(selected, result.get("formats")))
@@ -406,7 +442,7 @@ def _fetch_ytdlp(url: str, workdir: Path, cookies: Path | None = None) -> Post:
                 raise DownloadFailed("Send a link to an individual Instagram post.")
             entries = list(info["entries"]) if "entries" in info else [info]
         except DownloadError as exc:
-            raise _extractor_error(str(exc)) from exc
+            raise extractor_error(str(exc)) from exc
         if not entries:
             raise DownloadFailed("Couldn't find any photo or video in that post.")
         files = []
@@ -432,7 +468,9 @@ def _fetch_ytdlp(url: str, workdir: Path, cookies: Path | None = None) -> Post:
 def _needs_login(text: str) -> bool:
     markers = (
         "login",
+        "log in",
         "logged-in",
+        "do not have permission",
         "private",
         "registered users",
         "unauthorized",
@@ -440,17 +478,6 @@ def _needs_login(text: str) -> bool:
         "for the authentication",
     )
     return bool(re.search(r"\b401\b", text)) or any(marker in text for marker in markers)
-
-
-def _explain(error: str) -> str:
-    text = redact(error).lower()
-    if _needs_login(text):
-        return "That post needs a login (private or audience-restricted)."
-    if "rate-limit" in text or re.search(r"\b429\b", text):
-        return "Instagram is rate-limiting me right now. Try again in a few minutes."
-    if re.search(r"\b404\b", text) or "not found" in text or "could not be found" in text or "unavailable" in text:
-        return "That post doesn't exist or was removed."
-    return "Couldn't download that post."
 
 
 async def fetch_slides(url: str, workdir: Path) -> Post:

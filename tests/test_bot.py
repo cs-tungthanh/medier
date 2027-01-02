@@ -4,10 +4,12 @@ import asyncio
 import logging
 import os
 import sqlite3
+import subprocess
 from datetime import datetime
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -15,6 +17,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     DeleteMessage,
+    GetMe,
     SendAnimation,
     SendDocument,
     SendMediaGroup,
@@ -25,7 +28,7 @@ from aiogram.methods import (
 )
 from aiogram.types import Animation, Chat, Document, Message, MessageEntity, PhotoSize, Update, User, Video
 
-from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router
+from medier.bot import MAX_PARALLEL_DOWNLOADS, build_ignored_router, build_router, startup_identity
 from medier.cache import cache_key
 from medier.compress import direct_link
 from medier.config import Settings
@@ -437,7 +440,7 @@ async def test_long_emoji_caption(make_bot):
 
     send = make_bot(fetcher=fetcher)
     await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
-    assert send.session.sent[1].caption == "@ab\n\n" + "😀" * 509
+    assert send.session.sent[1].caption == ("@ab\n\n" + "😀" * 1100)[:1024]
 
 
 async def test_skipped_item_note_after_media(make_bot):
@@ -508,7 +511,7 @@ async def test_failed_slideshow_upload_is_not_called_a_video(send, monkeypatch, 
     monkeypatch.setattr("medier.download.fetch_slides", fetch_slides)
     send.session.failing = (method,)
     replies = await send(OWNER, TIKTOK, _url(TIKTOK))
-    assert replies[-1] == "I couldn't send that TikTok slideshow. Please try again."
+    assert replies[-1] == "The TikTok slideshow upload timed out. Please try again."
 
 
 @pytest.mark.parametrize(
@@ -892,3 +895,125 @@ async def test_cache_file_is_private_in_a_shared_folder(make_bot, monkeypatch, c
     finally:
         os.umask(old)
     assert cache_path.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("platform", ["tiktok", "facebook"])
+@pytest.mark.parametrize(
+    ("error", "expected", "logged"),
+    [
+        ("You do not have permission to view this post. Log into an account", "needs a login", "permission"),
+        ("Video not available, status code 0 https://cdn/x?sig=SECRET", "I couldn't send that", "status code 0"),
+        ("Unsupported URL: https://example.org/?SECRET", "isn't supported", "Unsupported URL"),
+        ("HTTP Error 429: Too Many Requests", "rate-limiting", "429"),
+        ("Requested format is not available", "I couldn't send that", "format"),
+    ],
+)
+async def test_video_extraction_error_reply_and_log(send, monkeypatch, caplog, platform, error, expected, logged):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+    def fail(*args, **kwargs):
+        raise DownloadError(error)
+
+    monkeypatch.setattr(YoutubeDL, "extract_info", fail)
+    caplog.set_level(logging.INFO)
+    url = "https://www.tiktok.com/@user/video/123" if platform == "tiktok" else FACEBOOK
+    (reply,) = await send(OWNER, url, _url(url))
+    assert expected in reply
+    assert logged in caplog.text and "SECRET" not in reply + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("HttpError: '404 Not Found'", "doesn't exist"),
+        ("AuthRequired: authenticated cookies needed to log in", "login"),
+    ],
+)
+async def test_slideshow_site_error_is_explained(send, monkeypatch, error, expected):
+    def resolve(_url, _folder):
+        raise Slideshow("https://www.tiktok.com/@user/photo/123")
+
+    def gallery(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(1, "gallery-dl", stderr=error.encode())
+
+    monkeypatch.setattr("medier.bot.download_tiktok", resolve)
+    monkeypatch.setattr("medier.download.subprocess.run", gallery)
+    (reply,) = await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert expected in reply and "video" not in reply
+
+
+async def test_startup_retries_network_failure(monkeypatch):
+    owner = User(id=42, is_bot=True, first_name="example")
+    client = AsyncMock()
+    client.me.side_effect = [TelegramNetworkError(method=GetMe(), message="offline")] * 8 + [owner]
+    sleep = AsyncMock()
+    monkeypatch.setattr("medier.bot.asyncio.sleep", sleep)
+    assert await startup_identity(client) == owner
+    assert [call.args[0] for call in sleep.await_args_list] == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+@pytest.mark.parametrize(
+    ("kind", "failure", "message", "expected"),
+    [
+        ("video", TelegramNetworkError, "Request timeout error", "The TikTok video upload timed out."),
+        ("facebook", TelegramNetworkError, "Request timeout error", "The Facebook reel upload timed out."),
+        ("slideshow", TelegramNetworkError, "ServerDisconnectedError", "The TikTok slideshow upload lost its"),
+        ("slideshow", TelegramBadRequest, "invalid file", "I couldn't send that TikTok slideshow."),
+        ("instagram", TelegramNetworkError, "Request timeout error", "The Instagram upload timed out."),
+    ],
+)
+async def test_upload_failure_reply(make_bot, monkeypatch, caplog, kind, failure, message, expected):
+    async def album(url, workdir, **_kwargs):
+        files = [MediaFile(workdir / f"{i}.jpg", Kind.PHOTO) for i in range(2)]
+        for file in files:
+            file.path.write_bytes(b"jpeg")
+        return Post(files)
+
+    def prepare(download, url, folder):
+        if kind == "slideshow":
+            raise Slideshow("https://www.tiktok.com/@user/photo/123")
+        (folder / "video.mp4").write_bytes(b"video")
+        return {}
+
+    send = make_bot(fetcher=album)
+    original = send.session.make_request
+
+    async def reject(bot, method, timeout=None):
+        if isinstance(method, SendMediaGroup | SendVideo):
+            raise failure(method=method, message=f"{message} https://api.telegram.org/bot123:abc/x?SECRET")
+        return await original(bot, method, timeout)
+
+    monkeypatch.setattr(send.session, "make_request", reject)
+    monkeypatch.setattr("medier.download.fetch_slides", album)
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    url = {"facebook": FACEBOOK, "instagram": INSTAGRAM}.get(kind, TIKTOK)
+    replies = await send(OWNER, url, _url(url))
+    text = replies[-1].text if kind == "instagram" else replies[-1]
+    assert text.removeprefix("❌ ").startswith(expected)
+    assert "public" not in text
+    assert "SECRET" not in text + caplog.text and "123:abc" not in caplog.text
+
+
+async def test_tiktok_page_without_video_data_is_not_called_removed(send, monkeypatch):
+    from yt_dlp.extractor.tiktok import TikTokIE
+
+    # yt-dlp's own catch-all: status 0 only means the page carried no video data.
+    monkeypatch.setattr(TikTokIE, "_extract_web_data_and_status", lambda *_a, **_kw: ({}, 0))
+    url = "https://www.tiktok.com/@user/video/123"
+    (reply,) = await send(OWNER, url, _url(url))
+    assert reply == "I couldn't send that TikTok video. Check that it's a public video and try again."
+
+
+@pytest.mark.parametrize("path", ["natgeo", "natgeo/posts/123", "watch/?v=1"])
+async def test_facebook_link_that_is_not_a_reel_is_unsupported(send, monkeypatch, path):
+    from yt_dlp import YoutubeDL
+
+    def no_request(*_args, **_kwargs):
+        raise AssertionError("unexpected request")
+
+    monkeypatch.setattr(YoutubeDL, "urlopen", no_request)
+    monkeypatch.setattr(YoutubeDL, "extract_info", no_request)
+    url = "https://www.facebook.com/" + path
+    (reply,) = await send(OWNER, url, _url(url))
+    assert reply == "That Facebook link isn't supported. Send a link to a reel."
