@@ -140,4 +140,6 @@ def test_failed_conversion_is_logged(tmp_path, monkeypatch, caplog, error):
     source.write_bytes(b"x" * 2_000_000)
     with caplog.at_level(logging.WARNING, logger="medier.compress"):
         assert compress.fit_video(source, 1, 1_000_000) is None
-    assert f"video conversion failed: {type(error).__name__}" in caplog.text
+    assert [r.getMessage() for r in caplog.records if r.name == "medier.compress"] == [
+        f"video conversion failed: {type(error).__name__}"
+    ]

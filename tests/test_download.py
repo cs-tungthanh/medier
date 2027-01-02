@@ -539,3 +539,12 @@ def test_merged_video_links_a_format_with_sound(monkeypatch, tmp_path, fits):
         download._yt_item(ydl, {"formats": formats}, tmp_path / "1.jpg")
     assert "https://cdn/progressive.mp4" in str(exc.value)
     assert "dash" not in str(exc.value) and "video.mp4" not in str(exc.value)
+
+
+def test_merged_video_without_a_format_with_sound_has_no_link():
+    # Only the two DASH halves: linking either would give a silent video or an audio-only file.
+    formats = [
+        {"format_id": "dash-v", "url": "https://cdn/video.mp4", "vcodec": "avc1", "acodec": "none"},
+        {"format_id": "dash-a", "url": "https://cdn/audio.m4a", "vcodec": "none", "acodec": "mp4a"},
+    ]
+    assert download._media_link({"format_id": "dash-v+dash-a"}, formats) == ""
