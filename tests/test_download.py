@@ -313,6 +313,15 @@ def test_playlist_does_not_expand_profile(monkeypatch, tmp_path):
     fake_ydl(monkeypatch, info={"entries": [PHOTO_POST, VIDEO_POST]})
     with pytest.raises(DownloadFailed, match="individual"):
         _fetch("https://www.instagram.com/owner/", tmp_path)
+    with pytest.raises(DownloadFailed, match="individual"):
+        _fetch_ytdlp("https://www.instagram.com/owner/tagged/", tmp_path)
+
+
+@pytest.mark.parametrize("path", ["", "/", "/owner", "/owner.name/"])
+def test_profile_link_is_unsupported_without_a_request(monkeypatch, tmp_path, path):
+    monkeypatch.setattr(download.yt_dlp, "YoutubeDL", lambda *_a, **_kw: pytest.fail("unexpected request"))
+    with pytest.raises(DownloadFailed, match="isn't supported"):
+        _fetch("https://www.instagram.com" + path, tmp_path)
 
 
 def test_gallery_video_over_limit(monkeypatch, tmp_path):
@@ -415,6 +424,18 @@ REFUSAL = "'401 Unauthorized' for 'https://www.instagram.com/api/v1/media/404757
 )
 def test_login_errors(error):
     assert "needs a login" in str(extractor_error(error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[Instagram] x: Instagram sent an empty media response. Check if this post is accessible in your browser "
+        "without being logged-in",
+        "[facebook] 1: No video found. Check if this post is accessible in your browser without being logged-in",
+    ],
+)
+def test_ambiguous_login_errors_mention_removal(error):
+    assert str(extractor_error(error)).endswith("(private or audience-restricted), or it was removed.")
 
 
 def test_status_codes_inside_ids_are_ignored():

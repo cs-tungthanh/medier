@@ -240,7 +240,10 @@ def site_error(error: str) -> SiteError | None:
     text = redact(error).lower()
     # Login first: Instagram's login redirect also mentions a rate limit, and a login retries with cookies.
     if _needs_login(text):
-        return LoginRequired("That post needs a login (private or audience-restricted).")
+        message = "That post needs a login (private or audience-restricted)"
+        # Logged out, Instagram and Facebook answer a deleted post the same way as a restricted one.
+        ambiguous = "empty media response" in text or "no video found" in text
+        return LoginRequired(message + (", or it was removed." if ambiguous else "."))
     if re.search(r"\b429\b|rate[ -]?limit|too many requests", text):
         return SiteError("The site is rate-limiting downloads. Try again in a few minutes.")
     if "unsupported url" in text or "no suitable extractor" in text:
@@ -340,6 +343,8 @@ _SHARE = re.compile(r"/share/(?:p/|reels?/|tv/)?[\w-]+/?")
 
 def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
     path = urlsplit(url).path
+    if re.fullmatch(r"(/[\w.]*)?/?", path):  # the home page or a profile: yt-dlp's own error says neither
+        raise DownloadFailed("That link isn't supported. Send a link to an individual post.")
     supported = _POST.fullmatch(path) or _SHARE.fullmatch(path)
     if supported:
         url = "https://www.instagram.com" + path
