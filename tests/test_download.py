@@ -616,10 +616,11 @@ def share_redirects(monkeypatch, *, anonymous, logged_in="https://www.instagram.
 @pytest.mark.parametrize("login_page", LOGIN_PAGES)
 @pytest.mark.parametrize("path", ["/share/abc/", "/share/p/abc/", "/share/reel/abc/"])
 def test_share_login_redirect_retries_once_with_cookies(monkeypatch, tmp_path, path, login_page):
-    resolutions, exports, _ = share_redirects(monkeypatch, anonymous=login_page)
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=login_page)
     # gallery-dl gets the resolved post: its JSON mode does not follow a share link itself.
     gallery(monkeypatch, [[3, "https://cdn/a", {"count": 1}]])
     assert _fetch("https://instagram.com" + path, tmp_path, "firefox").files
+    assert calls["urlopen"] == ["https://cdn/a"]
     assert exports == ["firefox"]
     assert resolutions == [None, str(tmp_path / "cookies.txt")]
 
@@ -658,3 +659,19 @@ def test_public_share_link_needs_no_cookies(monkeypatch, tmp_path):
     assert _fetch("https://instagram.com/share/abc/", tmp_path, "firefox").files
     assert (resolutions, exports) == ([None], [])
     assert calls["extract"] == "https://www.instagram.com/p/c/"
+
+
+@pytest.mark.parametrize("target", ["https://example.org/accounts/login/", "https://www.instagram.com/user/"])
+def test_share_failure_other_than_login_skips_cookies(monkeypatch, tmp_path, target):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=target)
+    monkeypatch.setattr(download.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected gallery"))
+    with pytest.raises(DownloadFailed, match="original Instagram post"):
+        _fetch("https://instagram.com/share/abc/", tmp_path, "firefox")
+    assert (resolutions, exports) == ([None], [])
+
+
+def test_rate_limit_skips_cookies(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=None, extract_error=DownloadError("HTTP Error 429: Too Many Requests"))
+    monkeypatch.setattr(download, "_export_cookies", lambda *_: pytest.fail("unexpected cookie export"))
+    with pytest.raises(DownloadFailed, match="rate-limiting"):
+        _fetch("https://instagram.com/reel/abc/", tmp_path, "firefox")
