@@ -1085,3 +1085,122 @@ async def test_facebook_link_that_is_not_a_reel_is_unsupported(send, monkeypatch
     url = "https://www.facebook.com/" + path
     (reply,) = await send(OWNER, url, _url(url))
     assert reply == "That Facebook link isn't supported. Send a link to a reel."
+
+
+# The status is a courtesy: it must never cost a delivery, and must not be left behind.
+
+
+def _break(session, method, error):
+    """Make one Telegram method raise `error` on every call."""
+    real = session.make_request
+
+    async def make_request(bot, m, timeout=None):
+        if isinstance(m, method) and (method is not SendMessage or m.text == DOWNLOADING):
+            session.sent.append(m)
+            raise error(m)
+        return await real(bot, m, timeout)
+
+    session.make_request = make_request
+
+
+TWO_TIKTOKS = "https://vm.tiktok.com/ZMabc/ https://vm.tiktok.com/ZMdef/"
+TWO_URLS = [
+    MessageEntity(type="url", offset=0, length=27),
+    MessageEntity(type="url", offset=28, length=27),
+]
+DELETE_ERRORS = {
+    "bad-request": lambda m: TelegramBadRequest(method=m, message="message to delete not found"),
+    "network": lambda m: TelegramNetworkError(method=m, message="Request timeout error"),
+}
+
+
+async def test_every_video_status_in_a_message_is_removed(send, monkeypatch):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    await send(OWNER, TWO_TIKTOKS, TWO_URLS)
+    assert [name for name, _ in _calls(send.session)] == [
+        "SendMessage",
+        "SendVideo",
+        "DeleteMessage",
+        "SendMessage",
+        "SendVideo",
+        "DeleteMessage",
+    ]
+
+
+@pytest.mark.parametrize("error", DELETE_ERRORS.values(), ids=DELETE_ERRORS)
+async def test_failed_status_delete_keeps_the_next_link(send, monkeypatch, error):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    _break(send.session, DeleteMessage, error)
+    await send(OWNER, TWO_TIKTOKS, TWO_URLS)
+    assert [name for name, _ in _calls(send.session)].count("SendVideo") == 2
+
+
+async def test_failed_instagram_status_delete_keeps_the_next_link(make_bot, tmp_path):
+    async def fetch(url, workdir):
+        path = workdir / "a.jpg"
+        path.write_bytes(b"jpeg")
+        return Post([MediaFile(path, Kind.PHOTO)])
+
+    send = make_bot(fetcher=fetch)
+    _break(send.session, DeleteMessage, DELETE_ERRORS["network"])
+    text = "https://www.instagram.com/p/one/ https://www.instagram.com/p/two/"
+    urls = [MessageEntity(type="url", offset=0, length=32), MessageEntity(type="url", offset=33, length=32)]
+    await send(OWNER, text, urls)
+    assert [name for name, _ in _calls(send.session)].count("SendPhoto") == 2
+
+
+@pytest.mark.parametrize("url", [TIKTOK, FACEBOOK])
+async def test_failed_status_post_still_sends_the_video(send, monkeypatch, url):
+    monkeypatch.setattr("medier.video._prepare_video", _prepare)
+    _break(send.session, SendMessage, DELETE_ERRORS["network"])
+    await send(OWNER, url, _url(url))
+    assert [name for name, _ in _calls(send.session)] == ["SendMessage", "SendVideo"]
+
+
+async def test_failed_instagram_status_post_still_reports_errors(make_bot):
+    async def fetch(url, workdir):
+        raise DownloadFailed("That post needs a login (private or age-restricted).")
+
+    send = make_bot(fetcher=fetch)
+    _break(send.session, SendMessage, DELETE_ERRORS["network"])
+    await send(OWNER, INSTAGRAM, _url(INSTAGRAM))
+    assert _calls(send.session)[-1] == ("SendMessage", "❌ That post needs a login (private or age-restricted).")
+
+
+async def test_status_is_removed_when_the_error_reply_fails(send, monkeypatch):
+    monkeypatch.setattr("medier.video._prepare_video", _unexpected)
+    real = send.session.make_request
+
+    async def make_request(bot, m, timeout=None):
+        if isinstance(m, SendMessage) and m.text != DOWNLOADING:
+            send.session.sent.append(m)
+            raise TelegramNetworkError(method=m, message="Request timeout error")
+        return await real(bot, m, timeout)
+
+    send.session.make_request = make_request
+    with pytest.raises(TelegramNetworkError):
+        await send(OWNER, TIKTOK, _url(TIKTOK))
+    assert type(send.session.sent[-1]).__name__ == "DeleteMessage"
+
+
+@pytest.mark.parametrize("url", [TIKTOK, INSTAGRAM])
+async def test_status_is_removed_when_the_job_is_cancelled(make_bot, monkeypatch, url):
+    started = asyncio.Event()
+
+    async def hang(*_args):
+        started.set()
+        await asyncio.Event().wait()
+
+    def prepare(*_args):
+        raise Slideshow("https://www.tiktok.com/@user/photo/1")
+
+    monkeypatch.setattr("medier.video._prepare_video", prepare)
+    monkeypatch.setattr("medier.download.fetch_slides", hang)
+    send = make_bot(fetcher=hang)
+    job = asyncio.create_task(send(OWNER, url, _url(url)))
+    async with asyncio.timeout(5):
+        await started.wait()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+    assert [name for name, _ in _calls(send.session)] == ["SendMessage", "DeleteMessage"]

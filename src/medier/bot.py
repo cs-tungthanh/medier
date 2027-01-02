@@ -9,7 +9,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message, User
 
@@ -96,6 +96,40 @@ def upload_error(media: str, exc: TelegramNetworkError) -> str:
     return f"The {media} upload lost its connection. Please try again."
 
 
+class Status:
+    """The "⏳ Downloading…" reply. It is a courtesy, so Telegram errors only log and never stop a download."""
+
+    def __init__(self, message: Message) -> None:
+        self.message = message
+        self.sent: Message | None = None
+
+    @classmethod
+    async def post(cls, message: Message) -> "Status":
+        status = cls(message)
+        try:
+            status.sent = await message.reply(DOWNLOADING)
+        except TelegramAPIError as exc:
+            log.warning("status post failed error=%s", type(exc).__name__)
+        return status
+
+    async def fail(self, text: str) -> None:
+        """Turn the status into the error, or reply with it when there is no status."""
+        if self.sent:
+            await self.sent.edit_text(text)
+            self.sent = None  # it shows the error now, so it stays
+        else:
+            await self.message.reply(text)
+
+    async def remove(self) -> None:
+        """Call from a `finally`, so the status goes on errors and cancellation too."""
+        sent, self.sent = self.sent, None
+        if sent:
+            try:
+                await sent.delete()
+            except TelegramAPIError as exc:
+                log.warning("status delete failed error=%s", type(exc).__name__)
+
+
 def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
     fetcher = fetcher or partial(download.fetch, browser=settings.cookies_from_browser)
     router = Router(name="medier")
@@ -107,7 +141,7 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
     slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
 
     async def handle_instagram(message: Message, link: Link, key: str | None) -> None:
-        status = await message.reply(DOWNLOADING)
+        status = await Status.post(message)
         try:
             async with slots:
                 with tempfile.TemporaryDirectory(prefix="medier-") as workdir:
@@ -116,20 +150,18 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
         except DownloadFailed as exc:
             log.info("download failed platform=%s: %s", link.platform, redact(str(exc)))
             notes = str(exc).splitlines()
-            await status.edit_text(f"❌ {notes[0]}")
+            await status.fail(f"❌ {notes[0]}")
             for note in notes[1:]:
                 await message.reply(note)
-            return
         except TelegramNetworkError as exc:
-            await status.edit_text("❌ " + upload_error("Instagram", exc))
-            return
+            await status.fail("❌ " + upload_error("Instagram", exc))
         except Exception as exc:
             # Exception text and tracebacks can include URLs; keep the INFO+ log free of them.
             log.error("unexpected error platform=%s: %s: %s", link.platform, type(exc).__name__, redact(str(exc)))
             log.debug("traceback", exc_info=True)
-            await status.edit_text("❌ Something went wrong. Check the bot's log.")
-            return
-        await status.delete()
+            await status.fail("❌ Something went wrong. Check the bot's log.")
+        finally:
+            await status.remove()
 
     @router.message(CommandStart())
     async def start(message: Message) -> None:
@@ -170,7 +202,7 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                 else:
                     name, download_video = "Facebook reel", download_facebook
                 # Posted before waiting for a slot, so a busy bot doesn't look like it missed the link.
-                status = await message.reply(DOWNLOADING)
+                status = await Status.post(message)
                 slideshow = False
                 try:
                     try:
@@ -203,7 +235,8 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                         await message.reply(
                             f"I couldn't send that {name}. Check that it's a public video and try again."
                         )
-                await status.delete()
+                finally:
+                    await status.remove()
             else:
                 await message.reply(f"Got your {link.platform} link. Downloading isn't built yet, coming soon.")
 
