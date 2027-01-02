@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from medier.compress import SOURCE_LIMIT, UPLOAD_LIMIT, direct_link
 from medier.video import VideoTooLarge, _prepare_video
 
 
@@ -146,3 +147,66 @@ def test_failed_conversion_is_logged(tmp_path, monkeypatch, caplog, error):
     assert [r.getMessage() for r in caplog.records if r.name == "medier.compress"] == [
         f"video conversion failed: {type(error).__name__}"
     ]
+
+
+def _sparse_source(folder, size):
+    source = folder / "source.mp4"
+    with source.open("wb") as file:
+        file.truncate(size)
+    return source
+
+
+@pytest.mark.parametrize(
+    ("size", "duration", "limit"),
+    [
+        pytest.param(SOURCE_LIMIT + 1, 60, UPLOAD_LIMIT, id="source over SOURCE_LIMIT"),
+        # Still over 300 kb/s at the real upload limit, so only the duration rules it out.
+        pytest.param(UPLOAD_LIMIT + 1, 901, UPLOAD_LIMIT, id="longer than 900 s"),
+        # Every duration up to 900 s clears 300 kb/s at the real upload limit: use a smaller one.
+        pytest.param(2_000_000, 18, 1_000_000, id="under 300 kb/s"),
+    ],
+)
+def test_hopeless_video_is_not_converted(tmp_path, monkeypatch, size, duration, limit):
+    from medier import compress
+
+    calls = []
+    monkeypatch.setattr(compress.subprocess, "run", lambda *args, **kwargs: calls.append(args))
+    assert compress.fit_video(_sparse_source(tmp_path, size), duration, limit) is None
+    assert calls == []
+
+
+def test_conversion_at_the_size_and_duration_limits_has_a_timeout(tmp_path, monkeypatch):
+    from medier import compress
+
+    timeouts = []
+
+    def convert(command, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        (tmp_path / "source.compressed.mp4").write_bytes(b"fitted")
+
+    monkeypatch.setattr(compress.subprocess, "run", convert)
+    source = _sparse_source(tmp_path, SOURCE_LIMIT)
+    assert compress.fit_video(source, 900, UPLOAD_LIMIT) == tmp_path / "source.compressed.mp4"
+    assert timeouts == [180]
+
+
+def _url_of_length(length):
+    return "https://cdn/".ljust(length, "a")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("http://cdn/clip.mp4", id="http"),
+        pytest.param("https://user@cdn/clip.mp4", id="username"),
+        pytest.param(_url_of_length(3000), id="3000 characters"),
+        pytest.param(_url_of_length(3001), id="3001 characters"),
+    ],
+)
+def test_unsafe_or_overlong_url_is_not_offered(url):
+    assert direct_link(url) == ""
+
+
+def test_https_url_under_3000_characters_is_offered():
+    url = _url_of_length(2999)
+    assert direct_link(url) == f" Direct media link (may expire): {url}"

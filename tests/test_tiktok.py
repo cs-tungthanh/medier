@@ -4,6 +4,7 @@ import pytest
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.tiktok import TikTokIE, TikTokVMIE
 
+from medier.compress import SOURCE_LIMIT
 from medier.tiktok import Slideshow, download_tiktok
 
 VIDEO_URL = "https://www.tiktok.com/@example/video/123"
@@ -59,6 +60,7 @@ def test_short_link_prefers_video_with_post_audio(
 
     def save(downloader, info):
         assert info["format_id"] == expected_format
+        assert downloader.params.get("max_filesize") == SOURCE_LIMIT
         output = tmp_path / "source.mp4"
         assert downloader.prepare_filename(info) == str(output)
         output.write_bytes(b"video")
