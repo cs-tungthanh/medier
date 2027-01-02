@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 from gallery_dl.extractor.message import Message
@@ -362,7 +362,12 @@ def _fetch(url: str, workdir: Path, browser: str | None = None) -> Post:
     cookies = workdir / "cookies.txt"
     try:
         _export_cookies(browser, cookies)
-        if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path) or _SHARE.fullmatch(path):
+        if _SHARE.fullmatch(path):
+            # gallery-dl's JSON mode doesn't follow share links, so give both tools the post's own URL.
+            with yt_dlp.YoutubeDL(_ydl_options(workdir) | {"cookiefile": str(cookies)}) as ydl:
+                url = _resolve_share(ydl, url)
+            path = urlsplit(url).path
+        if re.fullmatch(r"/(?:[\w.]+/)?p/[\w-]+/?", path):
             try:
                 return _gallery_post(url, workdir, cookies)
             except LoginRequired:
@@ -403,9 +408,13 @@ def _resolve_share(ydl: yt_dlp.YoutubeDL, url: str) -> str:
             target = urlsplit(response.url)
     except (RequestError, OSError) as exc:
         raise extractor_error(str(exc)) from exc
-    if target.hostname not in {"www.instagram.com", "instagram.com", "m.instagram.com"} or not _POST.fullmatch(
-        target.path
+    instagram = target.hostname in {"www.instagram.com", "instagram.com", "m.instagram.com"}
+    # A refused visitor is sent to the login page, or to the home page with the wanted page in ?next=.
+    if instagram and (
+        target.path.startswith("/accounts/login") or (target.path == "/" and "next" in parse_qs(target.query))
     ):
+        raise LoginRequired(LOGIN_OR_REMOVED)
+    if not instagram or not _POST.fullmatch(target.path):
         raise DownloadFailed("Couldn't resolve that share link. Send the original Instagram post link.")
     return "https://www.instagram.com" + target.path
 

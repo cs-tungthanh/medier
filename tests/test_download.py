@@ -14,6 +14,7 @@ from medier import download
 from medier.download import (
     DownloadFailed,
     Kind,
+    LoginRequired,
     TooLarge,
     _downloaded_video,
     _fetch,
@@ -580,3 +581,99 @@ def test_merged_video_without_a_format_with_sound_has_no_link():
         {"format_id": "dash-a", "url": "https://cdn/audio.m4a", "vcodec": "none", "acodec": "mp4a"},
     ]
     assert download._media_link({"format_id": "dash-v+dash-a"}, formats) == ""
+
+
+LOGIN_PAGES = [
+    "https://www.instagram.com/accounts/login/",
+    "https://www.instagram.com/accounts/login/?next=%2Fp%2Fc%2F",
+    "https://www.instagram.com/?next=%2Fp%2Fc%2F",
+]
+
+
+def share_redirects(monkeypatch, *, anonymous, logged_in="https://www.instagram.com/p/c/", info=PHOTO_POST):
+    """Share links redirect to anonymous or logged_in, by cookie use; returns the cookie file of each resolution."""
+    resolutions, exports = [], []
+    calls = fake_ydl(monkeypatch, info=info)
+
+    class ShareYDL(download.yt_dlp.YoutubeDL):
+        def __init__(self, options):
+            super().__init__(options)
+            self.cookies = options.get("cookiefile")
+
+        def urlopen(self, url):
+            if "/share/" not in url:
+                return super().urlopen(url)
+            resolutions.append(self.cookies)
+            response = FakeResponse()
+            response.url = logged_in if self.cookies else anonymous
+            return response
+
+    monkeypatch.setattr(download.yt_dlp, "YoutubeDL", ShareYDL)
+    monkeypatch.setattr(download, "_export_cookies", lambda browser, path: exports.append(browser))
+    return resolutions, exports, calls
+
+
+@pytest.mark.parametrize("login_page", LOGIN_PAGES)
+@pytest.mark.parametrize("path", ["/share/abc/", "/share/p/abc/", "/share/reel/abc/"])
+def test_share_login_redirect_retries_once_with_cookies(monkeypatch, tmp_path, path, login_page):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=login_page)
+    # gallery-dl gets the resolved post: its JSON mode does not follow a share link itself.
+    gallery(monkeypatch, [[3, "https://cdn/a", {"count": 1}]])
+    assert _fetch("https://instagram.com" + path, tmp_path, "firefox").files
+    assert calls["urlopen"] == ["https://cdn/a"]
+    assert exports == ["firefox"]
+    assert resolutions == [None, str(tmp_path / "cookies.txt")]
+
+
+def test_share_login_redirect_to_reel_uses_ytdlp_with_cookies(monkeypatch, tmp_path):
+    _, _, calls = share_redirects(
+        monkeypatch, anonymous=LOGIN_PAGES[0], logged_in="https://www.instagram.com/reel/c/?igsh=x"
+    )
+    monkeypatch.setattr(download.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected gallery"))
+    assert _fetch("https://instagram.com/share/reel/abc/", tmp_path, "firefox").files
+    assert calls["extract"] == "https://www.instagram.com/reel/c/"
+    assert calls["opts"]["cookiefile"] == str(tmp_path / "cookies.txt")
+
+
+@pytest.mark.parametrize("login_page", LOGIN_PAGES)
+def test_share_login_redirect_without_browser(monkeypatch, tmp_path, login_page):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=login_page)
+    with pytest.raises(LoginRequired) as refused:
+        _fetch("https://instagram.com/share/abc/", tmp_path)
+    assert str(refused.value) == download.LOGIN_OR_REMOVED
+    assert (resolutions, exports) == ([None], [])
+    assert "extract" not in calls
+
+
+def test_share_login_redirect_with_cookies_too(monkeypatch, tmp_path):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=LOGIN_PAGES[0], logged_in=LOGIN_PAGES[1])
+    with pytest.raises(LoginRequired) as refused:
+        _fetch("https://instagram.com/share/abc/", tmp_path, "firefox")
+    assert str(refused.value) == download.LOGIN_OR_REMOVED
+    assert (len(resolutions), exports) == (2, ["firefox"])
+    assert "extract" not in calls
+
+
+def test_public_share_link_needs_no_cookies(monkeypatch, tmp_path):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous="https://www.instagram.com/p/c/?igsh=x")
+    assert _fetch("https://instagram.com/share/abc/", tmp_path, "firefox").files
+    assert (resolutions, exports) == ([None], [])
+    assert calls["extract"] == "https://www.instagram.com/p/c/"
+
+
+@pytest.mark.parametrize(
+    "target", ["https://example.org/accounts/login/", "https://www.instagram.com/user/", "https://www.instagram.com/"]
+)
+def test_share_failure_other_than_login_skips_cookies(monkeypatch, tmp_path, target):
+    resolutions, exports, calls = share_redirects(monkeypatch, anonymous=target)
+    monkeypatch.setattr(download.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected gallery"))
+    with pytest.raises(DownloadFailed, match="original Instagram post"):
+        _fetch("https://instagram.com/share/abc/", tmp_path, "firefox")
+    assert (resolutions, exports) == ([None], [])
+
+
+def test_rate_limit_skips_cookies(monkeypatch, tmp_path):
+    fake_ydl(monkeypatch, info=None, extract_error=DownloadError("HTTP Error 429: Too Many Requests"))
+    monkeypatch.setattr(download, "_export_cookies", lambda *_: pytest.fail("unexpected cookie export"))
+    with pytest.raises(DownloadFailed, match="rate-limiting"):
+        _fetch("https://instagram.com/reel/abc/", tmp_path, "firefox")
