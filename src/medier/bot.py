@@ -150,7 +150,6 @@ def build_router(settings: Settings, fetcher: Fetcher | None = None) -> Router:
                 sent = []
                 try:
                     await send_post(message, cached, sent=sent)
-                    log.info("cache replay complete")
                     continue
                 except TelegramBadRequest:
                     await cache.invalidate(key)

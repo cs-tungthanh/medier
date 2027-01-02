@@ -68,7 +68,7 @@ def test_prepare_video_preserves_audio_and_creates_streaming_mp4_and_thumbnail(t
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs FFmpeg")
-def test_large_video_is_reencoded_within_budget(tmp_path):
+def test_large_video_is_reencoded_within_budget(tmp_path, caplog):
     from medier.compress import fit_video
 
     source = tmp_path / "input.mp4"
@@ -92,9 +92,12 @@ def test_large_video_is_reencoded_within_budget(tmp_path):
         check=True,
     )
     assert source.stat().st_size > 200_000
+    caplog.set_level(logging.INFO, logger="medier.compress")
     result = fit_video(source, 2, 200_000)
     assert result and 0 < result.stat().st_size <= 200_000
     assert result.read_bytes().index(b"moov") < result.read_bytes().index(b"mdat")
+    sizes = f"source_bytes={source.stat().st_size} output_bytes={result.stat().st_size}"
+    assert f"compressed video {sizes}" in caplog.messages  # make e2e looks for this
 
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs FFmpeg and ffprobe")
