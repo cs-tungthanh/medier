@@ -9,7 +9,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.exceptions import AiogramError, TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.filters import CommandStart
 from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message, User
 
@@ -108,7 +108,7 @@ class Status:
         status = cls(message)
         try:
             status.sent = await message.reply(DOWNLOADING)
-        except TelegramAPIError as exc:
+        except AiogramError as exc:
             log.warning("status post failed error=%s", type(exc).__name__)
         return status
 
@@ -126,7 +126,7 @@ class Status:
         if sent:
             try:
                 await sent.delete()
-            except TelegramAPIError as exc:
+            except AiogramError as exc:
                 log.warning("status delete failed error=%s", type(exc).__name__)
 
 

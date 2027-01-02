@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import ClientDecodeError, TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     DeleteMessage,
     GetMe,
@@ -1111,6 +1111,8 @@ TWO_URLS = [
 DELETE_ERRORS = {
     "bad-request": lambda m: TelegramBadRequest(method=m, message="message to delete not found"),
     "network": lambda m: TelegramNetworkError(method=m, message="Request timeout error"),
+    # A gateway page instead of Bot API JSON. Not a TelegramAPIError.
+    "decode": lambda m: ClientDecodeError("Failed to decode object", ValueError("Expecting value"), "<html>502</html>"),
 }
 
 
@@ -1149,10 +1151,11 @@ async def test_failed_instagram_status_delete_keeps_the_next_link(make_bot, tmp_
     assert [name for name, _ in _calls(send.session)].count("SendPhoto") == 2
 
 
+@pytest.mark.parametrize("error", DELETE_ERRORS.values(), ids=DELETE_ERRORS)
 @pytest.mark.parametrize("url", [TIKTOK, FACEBOOK])
-async def test_failed_status_post_still_sends_the_video(send, monkeypatch, url):
+async def test_failed_status_post_still_sends_the_video(send, monkeypatch, url, error):
     monkeypatch.setattr("medier.video._prepare_video", _prepare)
-    _break(send.session, SendMessage, DELETE_ERRORS["network"])
+    _break(send.session, SendMessage, error)
     await send(OWNER, url, _url(url))
     assert [name for name, _ in _calls(send.session)] == ["SendMessage", "SendVideo"]
 
